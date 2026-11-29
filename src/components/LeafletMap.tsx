@@ -2,9 +2,12 @@ import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { LocateFixed } from 'lucide-react';
 import { IncidentReport, LatLng, RouteResult } from '../types';
+import { HERE_API_KEY, isHereApiConfigured } from '../services/hereApi';
 
 interface LeafletMapProps {
   center: LatLng;
+  liveGpsCoords?: LatLng | null;
+  gpsSource?: 'gps' | 'simulated';
   route: RouteResult | null;
   incidents: IncidentReport[];
   isNavigating: boolean;
@@ -14,6 +17,8 @@ interface LeafletMapProps {
 
 export const LeafletMap: React.FC<LeafletMapProps> = ({
   center,
+  liveGpsCoords = null,
+  gpsSource = 'simulated',
   route,
   incidents,
   isNavigating,
@@ -24,23 +29,48 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
 
-  // Inicializar mapa Leaflet oscuro
+  // Inicializar mapa Leaflet usando HERE Map Tile API v3 (logistics.night) con respaldo oscuro de OpenStreetMap
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
       center: [center.lat, center.lng],
-      zoom: 11,
+      zoom: 12,
       zoomControl: false,
       attributionControl: true,
     });
 
-    // TODO: Integrar HERE Map Tile API v3 (raster/vector dark truck layer) en producción
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
-      maxZoom: 19,
-    }).addTo(map);
+    const addOsmDarkFallback = () => {
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19,
+        className: 'osm-dark-tiles',
+      }).addTo(map);
+    };
+
+    if (isHereApiConfigured) {
+      let fallbackActivated = false;
+      const hereTiles = L.tileLayer(
+        `https://maps.hereapi.com/v3/base/mc/{z}/{x}/{y}/png?style=logistics.night&lang=es&apiKey=${encodeURIComponent(
+          HERE_API_KEY
+        )}`,
+        {
+          attribution: '&copy; HERE Technologies · Logistics Night',
+          maxZoom: 19,
+        }
+      );
+
+      hereTiles.on('tileerror', () => {
+        if (fallbackActivated) return;
+        fallbackActivated = true;
+        map.removeLayer(hereTiles);
+        addOsmDarkFallback();
+      });
+
+      hereTiles.addTo(map);
+    } else {
+      addOsmDarkFallback();
+    }
 
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
@@ -52,7 +82,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     };
   }, []);
 
-  // Actualizar capas de ruta, marcadores de restricciones, casetas e incidencias
+  // Actualizar capas de ruta, marcadores de restricciones, casetas, incidencias y ubicación GPS en vivo
   useEffect(() => {
     const map = mapRef.current;
     const group = layerGroupRef.current;
@@ -61,7 +91,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     group.clearLayers();
 
     if (route && route.polyline.length > 0) {
-      // Halo de contraste debajo de la polilínea
       const glowColor = !route.safe
         ? '#ef4444'
         : isNavigating
@@ -145,10 +174,15 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       });
       L.marker(destCoords, { icon: destIcon }).addTo(group);
 
-      // Marcador de camión (en origen o avanzando por la ruta durante navegación)
-      const truckPoint = isNavigating
-        ? route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)]
-        : route.polyline[0];
+      // Marcador de camión (si hay GPS real en navegación sin avance manual, usa GPS real; si avanza tramo, sigue polilínea)
+      const useLiveGpsMarker =
+        isNavigating && gpsSource === 'gps' && liveGpsCoords && truckProgressIndex === 0;
+
+      const truckPoint: [number, number] = useLiveGpsMarker
+        ? [liveGpsCoords.lat, liveGpsCoords.lng]
+        : isNavigating
+          ? route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)]
+          : route.polyline[0];
 
       const truckIcon = L.divIcon({
         html: isNavigating
@@ -163,26 +197,42 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       });
       L.marker(truckPoint, { icon: truckIcon }).addTo(group);
 
+      // Si el usuario tiene GPS real distinto al origen elegido, muestra también su punto azul real
+      if (!isNavigating && gpsSource === 'gps' && liveGpsCoords) {
+        const distFromOrigin =
+          Math.abs(liveGpsCoords.lat - route.polyline[0][0]) +
+          Math.abs(liveGpsCoords.lng - route.polyline[0][1]);
+        if (distFromOrigin > 0.002) {
+          const liveDot = L.divIcon({
+            html: `<div style="width:18px;height:18px;border-radius:9999px;background:#38bdf8;border:3px solid #ffffff;box-shadow:0 0 14px rgba(56,189,248,0.9);"></div>`,
+            iconSize: [18, 18],
+            iconAnchor: [9, 9],
+          });
+          L.marker([liveGpsCoords.lat, liveGpsCoords.lng], { icon: liveDot })
+            .bindPopup('<div style="font-size:12px;"><strong>Tu ubicación GPS actual</strong></div>')
+            .addTo(group);
+        }
+      }
+
       // Ajustar vista del mapa
       if (isNavigating) {
-        map.setView(truckPoint, 13, { animate: true, duration: 0.5 });
+        map.setView(truckPoint, 15, { animate: true, duration: 0.5 });
       } else {
         const bounds = routeLine.getBounds();
         map.fitBounds(bounds, {
-          paddingTopLeft: [40, 110],
-          paddingBottomRight: [40, 220],
-          maxZoom: 12,
+          paddingTopLeft: [40, 140],
+          paddingBottomRight: [40, 230],
+          maxZoom: 13,
         });
       }
     } else {
-      // Sin ruta aún: centrar en posición GPS
       const gpsIcon = L.divIcon({
         html: `<div style="width:20px;height:20px;border-radius:9999px;background:#3b82f6;border:3px solid #ffffff;box-shadow:0 0 16px rgba(59,130,246,0.9);"></div>`,
         iconSize: [20, 20],
         iconAnchor: [10, 10],
       });
       L.marker([center.lat, center.lng], { icon: gpsIcon }).addTo(group);
-      map.setView([center.lat, center.lng], 12);
+      map.setView([center.lat, center.lng], 13);
     }
 
     // Marcadores de incidencias comunitarias reportadas por operadores
@@ -207,9 +257,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         )
         .addTo(group);
     });
-  }, [route, incidents, isNavigating, truckProgressIndex, center]);
+  }, [route, incidents, isNavigating, truckProgressIndex, center, liveGpsCoords, gpsSource]);
 
-  // Asegurar redimensionado limpio cuando cambia el contenedor
   useEffect(() => {
     const timer = setTimeout(() => {
       mapRef.current?.invalidateSize();
@@ -219,11 +268,15 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
   const handleRecenterClick = () => {
     if (mapRef.current) {
-      if (isNavigating && route) {
+      if (gpsSource === 'gps' && liveGpsCoords) {
+        mapRef.current.setView([liveGpsCoords.lat, liveGpsCoords.lng], isNavigating ? 16 : 14, {
+          animate: true,
+        });
+      } else if (isNavigating && route) {
         const pt = route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)];
-        mapRef.current.setView(pt, 13, { animate: true });
+        mapRef.current.setView(pt, 15, { animate: true });
       } else {
-        mapRef.current.setView([center.lat, center.lng], 12, { animate: true });
+        mapRef.current.setView([center.lat, center.lng], 13, { animate: true });
       }
     }
     onRecenter?.();
@@ -237,7 +290,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       <button
         type="button"
         onClick={handleRecenterClick}
-        aria-label="Centrar en ubicación actual"
+        aria-label="Centrar en ubicación GPS actual"
         className={`absolute right-4 z-[450] w-12 h-12 rounded-full bg-[#1C212E]/95 border border-slate-700 text-slate-100 hover:text-white hover:border-slate-500 flex items-center justify-center shadow-xl active:scale-95 transition-all cursor-pointer ${
           isNavigating ? 'bottom-56 lg:bottom-8' : 'bottom-6'
         }`}

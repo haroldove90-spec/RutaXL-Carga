@@ -30,6 +30,8 @@ import { LeafletMap } from './LeafletMap';
 
 interface NavigationOverlayProps {
   origin: LatLng;
+  liveGpsCoords: LatLng;
+  gpsSource: 'gps' | 'simulated';
   route: RouteResult;
   incidents: IncidentReport[];
   truckProgressIndex: number;
@@ -40,6 +42,7 @@ interface NavigationOverlayProps {
   voiceEnabled: boolean;
   onToggleVoice: () => void;
   onAdvanceStep: () => void;
+  onRecenterGps: () => void;
   onExitNavigation: () => void;
   onSubmitIncident: (type: IncidentType, label: string, comment: string) => void;
 }
@@ -97,6 +100,8 @@ const INCIDENT_OPTIONS: {
 
 export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   origin,
+  liveGpsCoords,
+  gpsSource,
   route,
   incidents,
   truckProgressIndex,
@@ -107,6 +112,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   voiceEnabled,
   onToggleVoice,
   onAdvanceStep,
+  onRecenterGps,
   onExitNavigation,
   onSubmitIncident,
 }) => {
@@ -157,10 +163,13 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
       <div className="absolute inset-0">
         <LeafletMap
           center={origin}
+          liveGpsCoords={liveGpsCoords}
+          gpsSource={gpsSource}
           route={route}
           incidents={incidents}
           isNavigating={true}
           truckProgressIndex={truckProgressIndex}
+          onRecenter={onRecenterGps}
         />
       </div>
 

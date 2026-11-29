@@ -22,10 +22,11 @@ export const DEFAULT_ORIGIN: LatLng = {
 
 export const MEXICAN_ORIGINS: OriginOption[] = [
   {
-    id: 'tepotzotlan',
-    name: 'Tepotzotlán (Caseta 57D)',
-    region: 'Estado de México',
-    coords: { lat: 19.7136, lng: -99.2225 },
+    id: 'gps-actual',
+    name: 'Mi ubicación GPS actual',
+    region: 'Geolocalización en cabina',
+    coords: DEFAULT_ORIGIN,
+    isCurrentGps: true,
   },
   {
     id: 'tlalnepantla',
@@ -34,17 +35,16 @@ export const MEXICAN_ORIGINS: OriginOption[] = [
     coords: { lat: 19.5409, lng: -99.1954 },
   },
   {
+    id: 'tepotzotlan',
+    name: 'Tepotzotlán (Caseta 57D)',
+    region: 'Estado de México',
+    coords: { lat: 19.7136, lng: -99.2225 },
+  },
+  {
     id: 'cuautitlan',
     name: 'Cuautitlán Izcalli (CEDIS Norte)',
     region: 'Estado de México',
     coords: { lat: 19.6552, lng: -99.2104 },
-  },
-  {
-    id: 'gps-actual',
-    name: 'Mi ubicación GPS actual',
-    region: 'Geolocalización en cabina',
-    coords: DEFAULT_ORIGIN,
-    isCurrentGps: true,
   },
 ];
 

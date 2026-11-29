@@ -41,8 +41,10 @@ import { LeafletMap } from './LeafletMap';
 interface MapViewProps {
   truck: TruckProfile;
   origin: LatLng;
+  liveGpsCoords: LatLng;
   selectedOrigin: OriginOption;
   gpsSource: 'gps' | 'simulated';
+  gpsNotice: string | null;
   selectedDestination: DestinationOption;
   route: RouteResult;
   routingMode: RoutingMode;
@@ -65,8 +67,10 @@ interface MapViewProps {
 export const MapView: React.FC<MapViewProps> = ({
   truck,
   origin,
+  liveGpsCoords,
   selectedOrigin,
   gpsSource,
+  gpsNotice,
   selectedDestination,
   route,
   routingMode,
@@ -497,6 +501,20 @@ export const MapView: React.FC<MapViewProps> = ({
             </div>
           )}
 
+          {/* Aviso claro si el navegador o iframe bloqueó el permiso de ubicación GPS */}
+          {gpsNotice && (
+            <div className="bg-[#1B2233]/95 backdrop-blur-md border border-sky-500/45 rounded-xl px-3.5 py-2.5 text-xs text-sky-100 flex items-center justify-between gap-2 shadow-xl">
+              <span className="leading-snug">{gpsNotice}</span>
+              <button
+                type="button"
+                onClick={onRecenterGps}
+                className="font-semibold text-sky-300 hover:text-sky-200 underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Reintentar GPS
+              </button>
+            </div>
+          )}
+
           {/* Aviso de error de API HERE si falló la solicitud */}
           {route.apiError && (
             <div className="bg-amber-950/90 backdrop-blur-md border border-amber-500/60 rounded-xl px-3.5 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2 shadow-xl">
@@ -555,6 +573,8 @@ export const MapView: React.FC<MapViewProps> = ({
       <div className="relative flex-1 min-h-[66vh] w-full">
         <LeafletMap
           center={origin}
+          liveGpsCoords={liveGpsCoords}
+          gpsSource={gpsSource}
           route={route}
           incidents={incidents}
           isNavigating={false}

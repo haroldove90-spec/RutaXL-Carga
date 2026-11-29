@@ -201,6 +201,35 @@ export async function searchHerePlaces(
 }
 
 /**
+ * Obtiene el nombre legible de la ubicación GPS actual (ej. "Tlalnepantla de Baz, Méx.")
+ * usando HERE Reverse Geocoding API v1.
+ */
+export async function reverseGeocodeHere(coords: LatLng): Promise<string | null> {
+  if (!isHereApiConfigured) return null;
+  try {
+    const params = new URLSearchParams({
+      at: `${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`,
+      lang: 'es-MX',
+      limit: '1',
+      apiKey: HERE_API_KEY,
+    });
+    const res = await fetch(
+      `https://revgeocode.search.hereapi.com/v1/revgeocode?${params.toString()}`
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { items?: HereAutosuggestItem[] };
+    const first = data.items?.[0];
+    if (!first) return null;
+    const city = first.address?.city || first.address?.county || first.address?.district;
+    const state = first.address?.state;
+    if (city && state) return `${city}, ${state}`;
+    return first.address?.label || first.title || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Construye los parámetros exactos de camión que se envían a HERE Routing API v8
  */
 export function buildHereTruckQueryParams(

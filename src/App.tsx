@@ -30,6 +30,7 @@ import {
   subscribeToRoadReports,
   upsertTruckProfile,
 } from './lib/supabase';
+import { reverseGeocodeHere } from './services/hereApi';
 import { TruckSelector } from './components/TruckSelector';
 import { MapView } from './components/MapView';
 import { NavigationOverlay } from './components/NavigationOverlay';
@@ -49,6 +50,11 @@ export default function App() {
   // Origen / Destino + HERE Routing API v8 o Modo Simulación / Demo
   const [gpsCoords, setGpsCoords] = useState<LatLng>(DEFAULT_ORIGIN);
   const [gpsSource, setGpsSource] = useState<'gps' | 'simulated'>('simulated');
+  const [gpsPlaceLabel, setGpsPlaceLabel] = useState<string | null>(null);
+  const [gpsNotice, setGpsNotice] = useState<string | null>(null);
+  const lastGeocodedRef = useRef<string>('');
+
+  // Inicia en "Mi ubicación GPS actual" para usar la posición real del operador
   const [selectedOrigin, setSelectedOrigin] = useState<OriginOption>(MEXICAN_ORIGINS[0]);
   const [selectedDestination, setSelectedDestination] = useState<DestinationOption>(
     MEXICAN_DESTINATIONS[0]
@@ -59,6 +65,11 @@ export default function App() {
   const activeOriginCoords: LatLng = selectedOrigin.isCurrentGps
     ? gpsCoords
     : selectedOrigin.coords;
+
+  const activeOriginName =
+    selectedOrigin.isCurrentGps && gpsPlaceLabel
+      ? `Mi ubicación · ${gpsPlaceLabel}`
+      : selectedOrigin.name;
 
   const [route, setRoute] = useState<RouteResult>(() =>
     simulatedRouting(
@@ -77,6 +88,7 @@ export default function App() {
   const [maneuverStepIndex, setManeuverStepIndex] = useState<number>(0);
   const [truckProgressIndex, setTruckProgressIndex] = useState<number>(0);
   const [speedKmh, setSpeedKmh] = useState<number>(82);
+  const [hasRealSpeed, setHasRealSpeed] = useState<boolean>(false);
 
   // Cargar `truck_profiles`, `road_reports` y `authorized_routes` desde Supabase (con respaldo local)
   useEffect(() => {
@@ -91,7 +103,6 @@ export default function App() {
       }
     );
 
-    // Escuchar nuevos reportes en carretera en tiempo real desde Supabase
     const unsubscribe = subscribeToRoadReports((incomingReport) => {
       setIncidents((prev) => {
         if (prev.some((r) => r.id === incomingReport.id)) return prev;
@@ -105,7 +116,6 @@ export default function App() {
     };
   }, []);
 
-  // Limpiar temporizador de guardado al desmontar
   useEffect(() => {
     return () => {
       if (editSaveTimerRef.current) {
@@ -114,38 +124,73 @@ export default function App() {
     };
   }, []);
 
-  // Geolocalización nativa del navegador
+  const applyGpsPosition = useCallback((pos: GeolocationPosition) => {
+    const nextCoords: LatLng = {
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+    };
+    setGpsCoords(nextCoords);
+    setGpsSource('gps');
+    setGpsNotice(null);
+
+    if (typeof pos.coords.speed === 'number' && !Number.isNaN(pos.coords.speed) && pos.coords.speed >= 0) {
+      setHasRealSpeed(true);
+      setSpeedKmh(Math.round(pos.coords.speed * 3.6));
+    }
+
+    // Reverse geocoding con HERE solo cuando la posición cambia > ~500m
+    const coarseKey = `${nextCoords.lat.toFixed(2)},${nextCoords.lng.toFixed(2)}`;
+    if (lastGeocodedRef.current !== coarseKey) {
+      lastGeocodedRef.current = coarseKey;
+      void reverseGeocodeHere(nextCoords).then((label) => {
+        if (label) setGpsPlaceLabel(label);
+      });
+    }
+  }, []);
+
+  const handleGpsError = useCallback((err: GeolocationPositionError) => {
+    setGpsSource('simulated');
+    if (err.code === err.PERMISSION_DENIED) {
+      setGpsNotice(
+        'Permiso de ubicación bloqueado. Actívalo en el navegador o abre la app en una pestaña propia para usar tu GPS real.'
+      );
+    } else if (err.code === err.TIMEOUT) {
+      setGpsNotice('No se obtuvo señal GPS a tiempo. Toca el botón de ubicación para reintentar.');
+    } else {
+      setGpsNotice('Ubicación GPS no disponible en este dispositivo; usando ubicación de respaldo.');
+    }
+  }, []);
+
+  // Geolocalización inicial y manual (al tocar botón recentrar)
   const requestGeolocation = useCallback(() => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       setGpsCoords(DEFAULT_ORIGIN);
       setGpsSource('simulated');
+      setGpsNotice('Este navegador no soporta geolocalización.');
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
-        const inMexicoBounds =
-          latitude >= 14.5 && latitude <= 32.8 && longitude >= -118.5 && longitude <= -86.5;
-        if (inMexicoBounds) {
-          setGpsCoords({ lat: latitude, lng: longitude });
-          setGpsSource('gps');
-        } else {
-          setGpsCoords(DEFAULT_ORIGIN);
-          setGpsSource('simulated');
-        }
-      },
-      () => {
-        setGpsCoords(DEFAULT_ORIGIN);
-        setGpsSource('simulated');
-      },
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
-    );
-  }, []);
+    navigator.geolocation.getCurrentPosition(applyGpsPosition, handleGpsError, {
+      enableHighAccuracy: true,
+      timeout: 10000,
+      maximumAge: 15000,
+    });
+  }, [applyGpsPosition, handleGpsError]);
 
+  // Seguimiento GPS continuo con watchPosition
   useEffect(() => {
-    requestGeolocation();
-  }, [requestGeolocation]);
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+
+    const watchId = navigator.geolocation.watchPosition(applyGpsPosition, handleGpsError, {
+      enableHighAccuracy: true,
+      timeout: 12000,
+      maximumAge: 5000,
+    });
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [applyGpsPosition, handleGpsError]);
 
   // Recalcular ruta (HERE Routing API v8 o Modo Simulación / Demo)
   const recalculateRoute = useCallback(
@@ -369,21 +414,23 @@ export default function App() {
   }, [route.maneuvers, route.polyline.length, voiceEnabled]);
 
   useEffect(() => {
-    if (view !== 'navigate') return;
+    if (view !== 'navigate' || hasRealSpeed) return;
     const baseSpeed = selectedTruck.weight > 50 ? 74 : 82;
     const interval = setInterval(() => {
       setSpeedKmh(baseSpeed + Math.floor(Math.random() * 5) - 2);
     }, 2800);
     return () => clearInterval(interval);
-  }, [view, selectedTruck.weight]);
+  }, [view, selectedTruck.weight, hasRealSpeed]);
 
   // Al enviar un reporte vial: insertar en Supabase (`road_reports`) con lat, lng, tipo, comentario y fecha/hora
   const handleSubmitIncident = async (type: IncidentType, label: string, comment: string) => {
     const currentPoint =
-      route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)] || [
-        activeOriginCoords.lat,
-        activeOriginCoords.lng,
-      ];
+      gpsSource === 'gps' && truckProgressIndex === 0
+        ? ([gpsCoords.lat, gpsCoords.lng] as [number, number])
+        : route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)] || [
+            activeOriginCoords.lat,
+            activeOriginCoords.lng,
+          ];
 
     const now = new Date();
     const timestamp = `${now.getHours().toString().padStart(2, '0')}:${now
@@ -441,8 +488,10 @@ export default function App() {
         <MapView
           truck={selectedTruck}
           origin={activeOriginCoords}
-          selectedOrigin={selectedOrigin}
+          liveGpsCoords={gpsCoords}
+          selectedOrigin={{ ...selectedOrigin, name: activeOriginName }}
           gpsSource={gpsSource}
+          gpsNotice={gpsNotice}
           selectedDestination={selectedDestination}
           route={route}
           routingMode={routingMode}
@@ -466,6 +515,8 @@ export default function App() {
       {view === 'navigate' && (
         <NavigationOverlay
           origin={activeOriginCoords}
+          liveGpsCoords={gpsCoords}
+          gpsSource={gpsSource}
           route={route}
           incidents={incidents}
           truckProgressIndex={truckProgressIndex}
@@ -476,6 +527,7 @@ export default function App() {
           voiceEnabled={voiceEnabled}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
           onAdvanceStep={handleAdvanceStep}
+          onRecenterGps={requestGeolocation}
           onExitNavigation={() => setView('map')}
           onSubmitIncident={handleSubmitIncident}
         />

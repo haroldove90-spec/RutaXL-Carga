@@ -31,7 +31,12 @@
 }
 
 .leaflet-tile-pane {
-  filter: saturate(1.15) contrast(1.06) brightness(0.95);
+  filter: contrast(1.04);
+}
+
+/* Filtro nocturno solo para el respaldo gratuito de OpenStreetMap */
+.osm-dark-tiles {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(0.85);
 }
 
 .leaflet-control-attribution {
