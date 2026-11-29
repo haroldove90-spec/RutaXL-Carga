@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -6,20 +6,23 @@ import {
   BookmarkPlus,
   CheckCircle2,
   ClipboardCheck,
-  Compass,
   Flame,
+  History,
   Scale,
   ShieldCheck,
   Trash2,
+  UserCircle2,
 } from 'lucide-react';
-import { AuthorizedRoute, TruckProfile } from '../types';
+import { AuthorizedRoute, TruckProfile, UserProfile } from '../types';
 import { TruckIllustration } from './TruckIllustration';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TruckSelectorProps {
+  user: UserProfile;
   trucks: TruckProfile[];
   selectedTruck: TruckProfile;
   authorizedRoutes: AuthorizedRoute[];
+  tripsCount: number;
   onSelectPreset: (truck: TruckProfile) => void;
   onUpdateField: (
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
@@ -29,24 +32,47 @@ interface TruckSelectorProps {
   onSaveCustomTruck: (name: string) => void;
   onDeleteCustomTruck: (truckId: string) => void;
   onLaunchAuthorizedRoute: (authRoute: AuthorizedRoute) => void;
+  onOpenHistory: () => void;
+  onOpenAuth: () => void;
   onConfirm: () => void;
 }
 
+const LOGO_URL = 'https://daloocomercializadora.com.mx/rutapesadalogo.png';
+
 export const TruckSelector: React.FC<TruckSelectorProps> = ({
+  user,
   trucks,
   selectedTruck,
   authorizedRoutes,
+  tripsCount,
   onSelectPreset,
   onUpdateField,
   onToggleHazmat,
   onSaveCustomTruck,
   onDeleteCustomTruck,
   onLaunchAuthorizedRoute,
+  onOpenHistory,
+  onOpenAuth,
   onConfirm,
 }) => {
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [customUnitName, setCustomUnitName] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const prioritizedRoutes = useMemo(() => {
+    if (user.isGuest || user.role === 'admin_flotilla') return authorizedRoutes;
+    const nameKey = user.fullName.trim().toLowerCase();
+    const ecoKey = user.economicNumber.trim().toLowerCase();
+    return [...authorizedRoutes].sort((a, b) => {
+      const aMatch =
+        (nameKey && a.assignedDriver.toLowerCase().includes(nameKey)) ||
+        (ecoKey && a.assignedDriver.toLowerCase().includes(ecoKey));
+      const bMatch =
+        (nameKey && b.assignedDriver.toLowerCase().includes(nameKey)) ||
+        (ecoKey && b.assignedDriver.toLowerCase().includes(ecoKey));
+      return Number(bMatch) - Number(aMatch);
+    });
+  }, [authorizedRoutes, user]);
 
   const handleNumericChange = (
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
@@ -70,35 +96,58 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full bg-[#11131A] text-slate-100 flex flex-col">
-      {/* Cabecera compacta estilo cabina con botón PWA */}
-      <header className="sticky top-0 z-20 bg-[#151822]/95 backdrop-blur-md border-b border-slate-800/80 px-4 lg:px-8 h-14 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
-            <Compass className="w-4 h-4 text-emerald-400" />
-          </div>
-          <span className="font-bold tracking-tight text-base text-white whitespace-nowrap">
-            RutaXL Carga
-          </span>
-        </div>
+    <div className="min-h-[100dvh] w-full bg-[#0E1820] text-slate-100 flex flex-col">
+      {/* Cabecera compacta estilo cabina con logo sin encapsular, Bitácora, Cuenta y PWA */}
+      <header className="sticky top-0 z-20 bg-[#14222D]/95 backdrop-blur-md border-b border-[#243949] px-4 lg:px-8 h-16 flex items-center justify-between gap-2">
+        <img
+          src={LOGO_URL}
+          alt="Ruta Pesada"
+          className="h-9 sm:h-10 w-auto object-contain shrink-0"
+        />
 
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="hidden sm:inline text-xs font-medium text-slate-400 whitespace-nowrap">
-            Normativa SCT · NOM-012
-          </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <History className="w-4 h-4 text-[#7ED21B] shrink-0" />
+            <span>Bitácora</span>
+            {tripsCount > 0 && (
+              <span className="font-mono text-[#7ED21B] tabular-nums">({tripsCount})</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={user.isGuest ? onOpenAuth : onOpenHistory}
+            className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer max-w-[140px] sm:max-w-[200px]"
+          >
+            <UserCircle2 className="w-4 h-4 text-[#FDBE20] shrink-0" />
+            <span className="truncate">
+              {user.isGuest ? 'Iniciar sesión' : user.fullName.split(' ')[0]}
+            </span>
+          </button>
+
           <PWAInstallButton />
         </div>
       </header>
 
       {/* Contenido principal Mobile-First con expansión limpia en tablet/escritorio */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 lg:px-8 pt-5 pb-28 lg:pb-10">
-        <div className="mb-5 lg:mb-7">
-          <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-white text-balance">
-            Seleccionar Unidad / Ruta Segura
-          </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Elige el perfil de tu camión y verifica dimensiones reales para evitar puentes bajos y vías restringidas.
-          </p>
+        <div className="mb-5 lg:mb-7 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-white text-balance">
+              Seleccionar Unidad / Ruta Segura
+            </h1>
+            <p className="text-sm text-slate-300/80 mt-1">
+              {user.role === 'admin_flotilla'
+                ? `Panel Admin · ${user.companyName} — Configura unidades y despacha rutas seguras.`
+                : user.isGuest
+                  ? 'Elige el perfil de tu camión y verifica dimensiones reales para evitar puentes bajos.'
+                  : `${user.fullName}${user.economicNumber ? ` · ${user.economicNumber}` : ''} — Tu unidad predeterminada está lista.`}
+            </p>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -115,10 +164,10 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                       type="button"
                       onClick={() => onSelectPreset(truck)}
                       aria-pressed={isSelected}
-                      className={`w-full text-left rounded-2xl p-3.5 sm:p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-[0.985] min-h-[168px] sm:min-h-[188px] flex flex-col justify-between cursor-pointer ${
+                      className={`w-full text-left rounded-2xl p-3.5 sm:p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7ED21B] active:scale-[0.985] min-h-[168px] sm:min-h-[188px] flex flex-col justify-between cursor-pointer ${
                         isSelected
-                          ? 'bg-[#1D2430] border-2 border-emerald-500 shadow-[0_0_0_1px_rgba(34,197,94,0.25),0_12px_28px_rgba(0,0,0,0.4)]'
-                          : 'bg-[#1A1E29] border border-slate-800 hover:border-slate-600'
+                          ? 'bg-[#1A2C3A] border-2 border-[#7ED21B] shadow-[0_0_0_1px_rgba(126,210,27,0.28),0_12px_28px_rgba(0,0,0,0.45)]'
+                          : 'bg-[#14222D] border border-[#243949] hover:border-[#324E63]'
                       }`}
                     >
                       <div className={truck.isCustom ? 'pr-8' : ''}>
@@ -153,12 +202,12 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
 
                         {isSelected ? (
                           <CheckCircle2
-                            className="w-6 h-6 text-emerald-400 shrink-0"
+                            className="w-6 h-6 text-[#7ED21B] shrink-0"
                             aria-label="Unidad seleccionada"
                           />
                         ) : isFullRestricted ? (
                           <Ban
-                            className="w-5 h-5 text-orange-400 shrink-0"
+                            className="w-5 h-5 text-[#E97F35] shrink-0"
                             aria-label="Restringido a carreteras ET y A"
                           />
                         ) : null}
@@ -172,7 +221,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                         onClick={() => onDeleteCustomTruck(truck.id)}
                         aria-label={`Eliminar unidad ${truck.name}`}
                         title="Eliminar unidad de flotilla"
-                        className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-[#11141C]/90 hover:bg-red-600/25 border border-slate-700 hover:border-red-500/50 text-slate-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer"
+                        className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-[#0E1820]/90 hover:bg-red-600/25 border border-[#243949] hover:border-red-500/50 text-slate-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -186,14 +235,14 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             <div
               className={`rounded-xl p-3.5 border flex items-start gap-3 ${
                 selectedTruck.restrictedToETAndA || selectedTruck.hazmat
-                  ? 'bg-orange-500/10 border-orange-500/35 text-orange-200'
-                  : 'bg-[#181C26] border-slate-800 text-slate-300'
+                  ? 'bg-[#E97F35]/12 border-[#E97F35]/50 text-[#FDBE20]'
+                  : 'bg-[#14222D] border-[#243949] text-slate-300'
               }`}
             >
               {selectedTruck.restrictedToETAndA || selectedTruck.hazmat ? (
-                <AlertTriangle className="w-5 h-5 text-orange-400 shrink-0 mt-0.5" />
+                <AlertTriangle className="w-5 h-5 text-[#E97F35] shrink-0 mt-0.5" />
               ) : (
-                <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                <ShieldCheck className="w-5 h-5 text-[#7ED21B] shrink-0 mt-0.5" />
               )}
               <div className="text-xs sm:text-sm leading-relaxed">
                 <p className="font-semibold text-white">
@@ -213,27 +262,29 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             </div>
 
             {/* Rutas Autorizadas asignadas por el dueño de la flotilla */}
-            {authorizedRoutes.length > 0 && (
-              <div className="bg-[#171B24] border border-slate-800/90 rounded-2xl p-4">
+            {prioritizedRoutes.length > 0 && (
+              <div className="bg-[#14222D] border border-[#243949] rounded-2xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                    <ClipboardCheck className="w-4 h-4 text-[#7ED21B]" />
                     <h2 className="text-sm font-semibold text-white">
-                      Rutas Autorizadas por Flotilla
+                      {user.role === 'admin_flotilla'
+                        ? 'Rutas Autorizadas de la Flotilla'
+                        : 'Mis Rutas Asignadas y Autorizadas'}
                     </h2>
                   </div>
-                  <span className="text-xs text-slate-400 font-mono">
-                    {authorizedRoutes.length} activas
+                  <span className="text-xs text-[#FDBE20] font-mono">
+                    {prioritizedRoutes.length} activas
                   </span>
                 </div>
 
-                <div className="divide-y divide-slate-800/80">
-                  {authorizedRoutes.slice(0, 3).map((authRoute) => (
+                <div className="divide-y divide-[#243949]">
+                  {prioritizedRoutes.slice(0, 3).map((authRoute) => (
                     <button
                       key={authRoute.id}
                       type="button"
                       onClick={() => onLaunchAuthorizedRoute(authRoute)}
-                      className="w-full text-left py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3 hover:bg-[#1E2432]/70 rounded-lg px-2 -mx-2 transition-colors cursor-pointer min-h-[56px]"
+                      className="w-full text-left py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3 hover:bg-[#1A2C3A]/80 rounded-lg px-2 -mx-2 transition-colors cursor-pointer min-h-[56px]"
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-white truncate">
@@ -243,7 +294,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                           {authRoute.code} · {authRoute.assignedDriver}
                         </p>
                       </div>
-                      <span className="text-xs font-semibold text-emerald-400 whitespace-nowrap shrink-0">
+                      <span className="text-xs font-bold text-[#7ED21B] whitespace-nowrap shrink-0">
                         Cargar ruta
                       </span>
                     </button>
@@ -255,7 +306,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
 
           {/* Columna derecha — Campos editables de dimensiones + HAZMAT + Guardar en Flotilla + CTA */}
           <section
-            className="lg:col-span-5 bg-[#171B24] border border-slate-800/90 rounded-2xl p-4 sm:p-5"
+            className="lg:col-span-5 bg-[#14222D] border border-[#243949] rounded-2xl p-4 sm:p-5"
             aria-label="Ajuste de dimensiones de la unidad"
           >
             <div className="flex items-center justify-between mb-4">
@@ -265,7 +316,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <button
                 type="button"
                 onClick={() => setShowSaveForm((prev) => !prev)}
-                className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1.5 min-h-[36px] px-2 rounded-lg hover:bg-emerald-500/10 transition-colors cursor-pointer whitespace-nowrap"
+                className="text-xs font-semibold text-[#7ED21B] hover:text-[#9BE83E] flex items-center gap-1.5 min-h-[36px] px-2 rounded-lg hover:bg-[#7ED21B]/10 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <BookmarkPlus className="w-4 h-4" />
                 <span>Guardar unidad</span>
@@ -275,7 +326,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             {showSaveForm && (
               <form
                 onSubmit={handleSaveUnit}
-                className="mb-4 p-3 rounded-xl bg-[#11141C] border border-slate-700 space-y-2.5"
+                className="mb-4 p-3 rounded-xl bg-[#0E1820] border border-[#243949] space-y-2.5"
               >
                 <label htmlFor="custom-truck-name" className="block text-xs font-medium text-slate-300">
                   Nombre / Económico de la empresa
@@ -287,11 +338,11 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                     value={customUnitName}
                     onChange={(e) => setCustomUnitName(e.target.value)}
                     placeholder="Ej. Kenworth T680 Eco-14"
-                    className="flex-1 min-w-0 h-11 px-3 rounded-lg bg-[#1A1F2B] border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                    className="flex-1 min-w-0 h-11 px-3 rounded-lg bg-[#14222D] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
                   />
                   <button
                     type="submit"
-                    className="min-h-[44px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    className="min-h-[44px] px-3.5 rounded-lg bg-[#7ED21B] hover:bg-[#6EC012] text-[#0E1820] text-xs font-bold whitespace-nowrap cursor-pointer"
                   >
                     Guardar
                   </button>
@@ -300,7 +351,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             )}
 
             {savedNotice && (
-              <p className="mb-3 text-xs text-emerald-300 font-medium">{savedNotice}</p>
+              <p className="mb-3 text-xs text-[#7ED21B] font-medium">{savedNotice}</p>
             )}
 
             <div className="grid grid-cols-2 gap-3.5">
@@ -308,7 +359,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <div className="relative">
                 <label
                   htmlFor="truck-height"
-                  className="absolute -top-2 left-3 px-1.5 bg-[#171B24] text-xs font-medium text-slate-400"
+                  className="absolute -top-2 left-3 px-1.5 bg-[#14222D] text-xs font-medium text-slate-400"
                 >
                   Altura (m)
                 </label>
@@ -320,7 +371,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                   max="5.0"
                   value={selectedTruck.height}
                   onChange={(e) => handleNumericChange('height', e.target.value)}
-                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#11141C] border border-slate-700 text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#0E1820] border border-[#243949] text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-[#7ED21B] focus:ring-1 focus:ring-[#7ED21B] transition-colors"
                 />
               </div>
 
@@ -328,7 +379,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <div className="relative">
                 <label
                   htmlFor="truck-width"
-                  className="absolute -top-2 left-3 px-1.5 bg-[#171B24] text-xs font-medium text-slate-400"
+                  className="absolute -top-2 left-3 px-1.5 bg-[#14222D] text-xs font-medium text-slate-400"
                 >
                   Ancho (m)
                 </label>
@@ -340,7 +391,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                   max="3.5"
                   value={selectedTruck.width}
                   onChange={(e) => handleNumericChange('width', e.target.value)}
-                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#11141C] border border-slate-700 text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#0E1820] border border-[#243949] text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-[#7ED21B] focus:ring-1 focus:ring-[#7ED21B] transition-colors"
                 />
               </div>
 
@@ -348,7 +399,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <div className="relative">
                 <label
                   htmlFor="truck-weight"
-                  className="absolute -top-2 left-3 px-1.5 bg-[#171B24] text-xs font-medium text-slate-400"
+                  className="absolute -top-2 left-3 px-1.5 bg-[#14222D] text-xs font-medium text-slate-400"
                 >
                   Peso Bruto (t)
                 </label>
@@ -360,7 +411,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                   max="90"
                   value={selectedTruck.weight}
                   onChange={(e) => handleNumericChange('weight', e.target.value)}
-                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#11141C] border border-slate-700 text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#0E1820] border border-[#243949] text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-[#7ED21B] focus:ring-1 focus:ring-[#7ED21B] transition-colors"
                 />
               </div>
 
@@ -368,7 +419,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <div className="relative">
                 <label
                   htmlFor="truck-axles"
-                  className="absolute -top-2 left-3 px-1.5 bg-[#171B24] text-xs font-medium text-slate-400"
+                  className="absolute -top-2 left-3 px-1.5 bg-[#14222D] text-xs font-medium text-slate-400"
                 >
                   Ejes
                 </label>
@@ -380,7 +431,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                   max="11"
                   value={selectedTruck.axles}
                   onChange={(e) => handleNumericChange('axles', e.target.value)}
-                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#11141C] border border-slate-700 text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#0E1820] border border-[#243949] text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-[#7ED21B] focus:ring-1 focus:ring-[#7ED21B] transition-colors"
                 />
               </div>
 
@@ -388,7 +439,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <div className="relative col-span-2">
                 <label
                   htmlFor="truck-length"
-                  className="absolute -top-2 left-3 px-1.5 bg-[#171B24] text-xs font-medium text-slate-400"
+                  className="absolute -top-2 left-3 px-1.5 bg-[#14222D] text-xs font-medium text-slate-400"
                 >
                   Largo Total (m)
                 </label>
@@ -400,7 +451,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                   max="35"
                   value={selectedTruck.length}
                   onChange={(e) => handleNumericChange('length', e.target.value)}
-                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#11141C] border border-slate-700 text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
+                  className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#0E1820] border border-[#243949] text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-[#7ED21B] focus:ring-1 focus:ring-[#7ED21B] transition-colors"
                 />
               </div>
 
@@ -412,14 +463,14 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                 onClick={() => onToggleHazmat(!selectedTruck.hazmat)}
                 className={`col-span-2 min-h-[56px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                   selectedTruck.hazmat
-                    ? 'bg-orange-500/15 border-orange-500/60 text-white'
-                    : 'bg-[#11141C] border-slate-700 hover:border-slate-500 text-slate-200'
+                    ? 'bg-[#E97F35]/15 border-[#E97F35] text-white'
+                    : 'bg-[#0E1820] border-[#243949] hover:border-[#324E63] text-slate-200'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Flame
                     className={`w-5 h-5 shrink-0 ${
-                      selectedTruck.hazmat ? 'text-orange-400' : 'text-slate-400'
+                      selectedTruck.hazmat ? 'text-[#E97F35]' : 'text-slate-400'
                     }`}
                   />
                   <div className="min-w-0">
@@ -433,7 +484,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                 </div>
                 <div
                   className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                    selectedTruck.hazmat ? 'bg-orange-500 justify-end' : 'bg-slate-700 justify-start'
+                    selectedTruck.hazmat ? 'bg-[#E97F35] justify-end' : 'bg-[#243949] justify-start'
                   }`}
                 >
                   <div className="w-5 h-5 rounded-full bg-white shadow" />
@@ -446,7 +497,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <button
                 type="button"
                 onClick={onConfirm}
-                className="w-full min-h-[54px] px-5 rounded-xl bg-[#1EA463] hover:bg-[#199458] active:scale-[0.99] text-white font-semibold text-base transition-all shadow-lg shadow-emerald-950/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+                className="w-full min-h-[54px] px-5 rounded-xl bg-[#7ED21B] hover:bg-[#6EC012] active:scale-[0.99] text-[#0E1820] font-bold text-base transition-all shadow-lg shadow-black/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDBE20]"
               >
                 Confirmar Unidad y Buscar Destino
               </button>
@@ -456,11 +507,11 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
       </main>
 
       {/* Botón CTA fijo en zona de pulgar para móvil */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 p-4 bg-gradient-to-t from-[#11131A] via-[#11131A]/95 to-transparent">
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 p-4 bg-gradient-to-t from-[#0E1820] via-[#0E1820]/95 to-transparent">
         <button
           type="button"
           onClick={onConfirm}
-          className="w-full min-h-[54px] px-5 rounded-xl bg-[#1EA463] hover:bg-[#199458] active:scale-[0.985] text-white font-semibold text-base transition-all shadow-lg shadow-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+          className="w-full min-h-[54px] px-5 rounded-xl bg-[#7ED21B] hover:bg-[#6EC012] active:scale-[0.985] text-[#0E1820] font-bold text-base transition-all shadow-lg shadow-black/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDBE20]"
         >
           Confirmar Unidad y Buscar Destino
         </button>

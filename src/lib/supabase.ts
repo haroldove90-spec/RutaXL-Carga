@@ -4,7 +4,12 @@ import {
   IncidentReport,
   IncidentType,
   predefinedTrucks,
+  PreTripChecklist,
+  TripRecord,
+  TripStatus,
   TruckProfile,
+  UserProfile,
+  UserRole,
 } from '../types';
 
 export const SUPABASE_URL =
@@ -24,10 +29,13 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   : null;
 
 const STORAGE_KEYS = {
-  trucks: 'rutaxl_truck_profiles_v2',
-  selectedTruckId: 'rutaxl_selected_truck_id_v2',
+  trucks: 'rutaxl_truck_profiles_v3',
+  selectedTruckId: 'rutaxl_selected_truck_id_v3',
   reports: 'rutaxl_road_reports_v2',
-  routes: 'rutaxl_authorized_routes_v2',
+  routes: 'rutaxl_authorized_routes_v3',
+  trips: 'rutaxl_trip_history_v1',
+  localAccounts: 'rutaxl_local_accounts_v1',
+  localSessionUserId: 'rutaxl_local_session_uid_v1',
 };
 
 export const SEED_ROAD_REPORTS: IncidentReport[] = [
@@ -129,8 +137,335 @@ function writeLocal<T>(key: string, value: T): void {
   }
 }
 
+// Hash criptográfico salted SHA-256 para respaldo local cuando Supabase no está configurado
+async function hashPasswordWithSalt(password: string, saltHex: string): Promise<string> {
+  const data = new TextEncoder().encode(`${saltHex}:${password}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generateSaltHex(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+interface LocalStoredAccount {
+  profile: UserProfile;
+  salt: string;
+  passwordHash: string;
+}
+
+interface ProfileRow {
+  id: string;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  company_name: string;
+  economic_number: string;
+  license_type: string;
+  default_truck_id?: string | null;
+  created_at?: string;
+}
+
+function mapRowToUserProfile(row: ProfileRow): UserProfile {
+  return {
+    id: row.id,
+    email: row.email,
+    fullName: row.full_name,
+    role: row.role === 'admin_flotilla' ? 'admin_flotilla' : 'operador',
+    companyName: row.company_name || 'Independiente',
+    economicNumber: row.economic_number || '',
+    licenseType: row.license_type || 'Federal Tipo B',
+    defaultTruckId: row.default_truck_id ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
+export interface SignUpInput {
+  email: string;
+  password: string;
+  fullName: string;
+  role: UserRole;
+  companyName: string;
+  economicNumber: string;
+  licenseType: string;
+}
+
+export interface AuthActionResult {
+  user?: UserProfile;
+  error?: string;
+  needsEmailConfirmation?: boolean;
+}
+
+async function loadSupabaseProfile(userId: string, fallbackEmail: string, meta?: Record<string, unknown>): Promise<UserProfile> {
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (!error && data) {
+      return mapRowToUserProfile(data as ProfileRow);
+    }
+
+    // Si el trigger aún no creó la fila, crearla directamente
+    const createdRow: ProfileRow = {
+      id: userId,
+      email: fallbackEmail,
+      full_name: String(meta?.full_name || fallbackEmail.split('@')[0] || 'Operador'),
+      role: meta?.role === 'admin_flotilla' ? 'admin_flotilla' : 'operador',
+      company_name: String(meta?.company_name || 'Independiente'),
+      economic_number: String(meta?.economic_number || ''),
+      license_type: String(meta?.license_type || 'Federal Tipo B'),
+    };
+    await supabase.from('profiles').upsert(createdRow, { onConflict: 'id' });
+    return mapRowToUserProfile(createdRow);
+  }
+
+  return {
+    id: userId,
+    email: fallbackEmail,
+    fullName: String(meta?.full_name || 'Operador'),
+    role: 'operador',
+    companyName: 'Independiente',
+    economicNumber: '',
+    licenseType: 'Federal Tipo B',
+  };
+}
+
+export async function getCurrentUserProfile(): Promise<UserProfile | null> {
+  if (supabase) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      const sessionUser = data.session?.user;
+      if (sessionUser) {
+        return await loadSupabaseProfile(
+          sessionUser.id,
+          sessionUser.email || '',
+          sessionUser.user_metadata
+        );
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Respaldo local (modo sin Supabase)
+  const activeUid = readLocal<string | null>(STORAGE_KEYS.localSessionUserId, null);
+  if (!activeUid) return null;
+  const accounts = readLocal<LocalStoredAccount[]>(STORAGE_KEYS.localAccounts, []);
+  return accounts.find((a) => a.profile.id === activeUid)?.profile || null;
+}
+
+export function onAuthSessionChange(callback: (user: UserProfile | null) => void): () => void {
+  if (!supabase) return () => {};
+  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    if (!session?.user) {
+      callback(null);
+      return;
+    }
+    void loadSupabaseProfile(
+      session.user.id,
+      session.user.email || '',
+      session.user.user_metadata
+    ).then(callback);
+  });
+
+  return () => {
+    data.subscription.unsubscribe();
+  };
+}
+
+export async function signUpUser(input: SignUpInput): Promise<AuthActionResult> {
+  const email = input.email.trim().toLowerCase();
+  const fullName = input.fullName.trim().slice(0, 80);
+  const companyName = (input.companyName.trim() || 'Independiente').slice(0, 80);
+  const economicNumber = input.economicNumber.trim().slice(0, 30);
+  const licenseType = input.licenseType.trim().slice(0, 50) || 'Federal Tipo B';
+
+  if (!email || !email.includes('@')) {
+    return { error: 'Ingresa un correo electrónico válido.' };
+  }
+  if (input.password.length < 6) {
+    return { error: 'La contraseña debe tener al menos 6 caracteres.' };
+  }
+  if (!fullName) {
+    return { error: 'Ingresa tu nombre completo.' };
+  }
+
+  if (supabase) {
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        data: {
+          full_name: fullName,
+          role: input.role,
+          company_name: companyName,
+          economic_number: economicNumber,
+          license_type: licenseType,
+        },
+      },
+    });
+
+    if (error) {
+      return { error: error.message };
+    }
+
+    if (data.user && !data.session) {
+      return { needsEmailConfirmation: true };
+    }
+
+    if (data.user) {
+      const profile = await loadSupabaseProfile(data.user.id, email, {
+        full_name: fullName,
+        role: input.role,
+        company_name: companyName,
+        economic_number: economicNumber,
+        license_type: licenseType,
+      });
+      return { user: profile };
+    }
+
+    return { error: 'No se pudo completar el registro.' };
+  }
+
+  // Respaldo local seguro (salted SHA-256, sin contraseñas en texto plano)
+  const accounts = readLocal<LocalStoredAccount[]>(STORAGE_KEYS.localAccounts, []);
+  if (accounts.some((a) => a.profile.email === email)) {
+    return { error: 'Ya existe una cuenta registrada con este correo.' };
+  }
+
+  const salt = generateSaltHex();
+  const passwordHash = await hashPasswordWithSalt(input.password, salt);
+  const newProfile: UserProfile = {
+    id: `local-user-${Date.now()}`,
+    email,
+    fullName,
+    role: input.role,
+    companyName,
+    economicNumber,
+    licenseType,
+    createdAt: new Date().toISOString(),
+  };
+
+  writeLocal(STORAGE_KEYS.localAccounts, [
+    ...accounts,
+    { profile: newProfile, salt, passwordHash },
+  ]);
+  writeLocal(STORAGE_KEYS.localSessionUserId, newProfile.id);
+
+  return { user: newProfile };
+}
+
+export async function signInUser(emailRaw: string, password: string): Promise<AuthActionResult> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email || !password) {
+    return { error: 'Ingresa tu correo y contraseña.' };
+  }
+
+  if (supabase) {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+
+    if (error) {
+      return {
+        error:
+          error.message === 'Invalid login credentials'
+            ? 'Correo o contraseña incorrectos.'
+            : error.message,
+      };
+    }
+
+    if (data.user) {
+      const profile = await loadSupabaseProfile(
+        data.user.id,
+        data.user.email || email,
+        data.user.user_metadata
+      );
+      return { user: profile };
+    }
+    return { error: 'No se pudo iniciar sesión.' };
+  }
+
+  // Respaldo local
+  const accounts = readLocal<LocalStoredAccount[]>(STORAGE_KEYS.localAccounts, []);
+  const found = accounts.find((a) => a.profile.email === email);
+  if (!found) {
+    return { error: 'No existe una cuenta registrada con este correo.' };
+  }
+  const candidateHash = await hashPasswordWithSalt(password, found.salt);
+  if (candidateHash !== found.passwordHash) {
+    return { error: 'Correo o contraseña incorrectos.' };
+  }
+
+  writeLocal(STORAGE_KEYS.localSessionUserId, found.profile.id);
+  return { user: found.profile };
+}
+
+export async function signOutUser(): Promise<void> {
+  if (supabase) {
+    await supabase.auth.signOut();
+  }
+  writeLocal<string | null>(STORAGE_KEYS.localSessionUserId, null);
+}
+
+export async function updateUserProfile(
+  updates: Partial<UserProfile> & { id: string }
+): Promise<UserProfile | null> {
+  if (supabase && !updates.isGuest) {
+    const patch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.fullName !== undefined) patch.full_name = updates.fullName.trim().slice(0, 80);
+    if (updates.companyName !== undefined) patch.company_name = updates.companyName.trim().slice(0, 80) || 'Independiente';
+    if (updates.economicNumber !== undefined) patch.economic_number = updates.economicNumber.trim().slice(0, 30);
+    if (updates.licenseType !== undefined) patch.license_type = updates.licenseType.trim().slice(0, 50);
+    if (updates.defaultTruckId !== undefined) patch.default_truck_id = updates.defaultTruckId;
+
+    const { data, error } = await supabase
+      .from('profiles')
+      .update(patch)
+      .eq('id', updates.id)
+      .select()
+      .single();
+
+    if (!error && data) {
+      return mapRowToUserProfile(data as ProfileRow);
+    }
+    return null;
+  }
+
+  // Respaldo local
+  const accounts = readLocal<LocalStoredAccount[]>(STORAGE_KEYS.localAccounts, []);
+  let updatedProfile: UserProfile | null = null;
+  const nextAccounts = accounts.map((acc) => {
+    if (acc.profile.id !== updates.id) return acc;
+    updatedProfile = { ...acc.profile, ...updates };
+    return { ...acc, profile: updatedProfile };
+  });
+  if (updatedProfile) {
+    writeLocal(STORAGE_KEYS.localAccounts, nextAccounts);
+  }
+  return updatedProfile;
+}
+
+// ============================================================================
+// PERFILES DE CAMIÓN (`truck_profiles`)
+// ============================================================================
+
 interface TruckProfileRow {
   id: string;
+  user_id?: string | null;
   company_name?: string | null;
   name: string;
   short_name: string;
@@ -148,20 +483,10 @@ interface TruckProfileRow {
   is_selected?: boolean;
 }
 
-interface RoadReportRow {
-  id: string;
-  type: IncidentType;
-  label: string;
-  comment?: string | null;
-  lat: number;
-  lng: number;
-  reported_by?: string | null;
-  created_at: string;
-}
-
 function mapRowToTruckProfile(row: TruckProfileRow): TruckProfile {
   return {
     id: row.id,
+    userId: row.user_id ?? undefined,
     name: row.name,
     shortName: row.short_name,
     height: Number(row.height),
@@ -179,10 +504,15 @@ function mapRowToTruckProfile(row: TruckProfileRow): TruckProfile {
   };
 }
 
-function mapTruckProfileToRow(truck: TruckProfile, isSelected: boolean): TruckProfileRow {
+function mapTruckProfileToRow(
+  truck: TruckProfile,
+  isSelected: boolean,
+  user?: UserProfile | null
+): TruckProfileRow {
   return {
     id: truck.id,
-    company_name: truck.companyName || 'Mi Flotilla',
+    user_id: user && !user.isGuest ? user.id : null,
+    company_name: user?.companyName || truck.companyName || 'Mi Flotilla',
     name: truck.name,
     short_name: truck.shortName,
     height: truck.height,
@@ -200,29 +530,15 @@ function mapTruckProfileToRow(truck: TruckProfile, isSelected: boolean): TruckPr
   };
 }
 
-function mapRowToRoadReport(row: RoadReportRow): IncidentReport {
-  return {
-    id: row.id,
-    type: row.type,
-    label: row.label,
-    comment: row.comment || '',
-    coords: { lat: Number(row.lat), lng: Number(row.lng) },
-    timestamp: new Date(row.created_at).toLocaleTimeString('es-MX', {
-      hour: '2-digit',
-      minute: '2-digit',
-    }),
-    reportedBy: row.reported_by || 'Operador en cabina',
-  };
-}
-
-export async function fetchTruckProfiles(): Promise<{
+export async function fetchTruckProfiles(user?: UserProfile | null): Promise<{
   trucks: TruckProfile[];
   selectedTruck: TruckProfile;
 }> {
   const localTrucks = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, predefinedTrucks);
-  const localSelectedId = readLocal<string>(STORAGE_KEYS.selectedTruckId, predefinedTrucks[1].id);
+  const localSelectedId =
+    user?.defaultTruckId || readLocal<string>(STORAGE_KEYS.selectedTruckId, predefinedTrucks[1].id);
 
-  if (supabase) {
+  if (supabase && user && !user.isGuest) {
     try {
       const { data, error } = await supabase
         .from('truck_profiles')
@@ -240,8 +556,9 @@ export async function fetchTruckProfiles(): Promise<{
           .map(mapRowToTruckProfile);
 
         const merged = [...mergedBase, ...customRemote];
-        const selectedRow = rows.find((r) => r.is_selected);
+        const selectedRow = rows.find((r) => r.is_selected && r.user_id === user.id);
         const selected =
+          (user.defaultTruckId && merged.find((t) => t.id === user.defaultTruckId)) ||
           (selectedRow && merged.find((t) => t.id === selectedRow.id)) ||
           merged.find((t) => t.id === localSelectedId) ||
           merged[1] ||
@@ -264,7 +581,8 @@ export async function fetchTruckProfiles(): Promise<{
 
 export async function upsertTruckProfile(
   truck: TruckProfile,
-  markAsSelected = true
+  markAsSelected = true,
+  user?: UserProfile | null
 ): Promise<TruckProfile> {
   const existing = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, predefinedTrucks);
   const existsIdx = existing.findIndex((t) => t.id === truck.id);
@@ -278,21 +596,23 @@ export async function upsertTruckProfile(
     writeLocal(STORAGE_KEYS.selectedTruckId, truck.id);
   }
 
-  if (supabase) {
+  if (supabase && user && !user.isGuest) {
     try {
-      if (markAsSelected) {
-        await supabase
-          .from('truck_profiles')
-          .update({ is_selected: false })
-          .neq('id', truck.id);
-      }
-
       await supabase
         .from('truck_profiles')
-        .upsert(mapTruckProfileToRow(truck, markAsSelected), { onConflict: 'id' });
+        .upsert(mapTruckProfileToRow(truck, markAsSelected, user), { onConflict: 'id' });
+
+      if (markAsSelected) {
+        await supabase
+          .from('profiles')
+          .update({ default_truck_id: truck.id, updated_at: new Date().toISOString() })
+          .eq('id', user.id);
+      }
     } catch {
       // Mantiene copia local si falla la red
     }
+  } else if (user && !user.isGuest && markAsSelected) {
+    void updateUserProfile({ id: user.id, defaultTruckId: truck.id });
   }
 
   return truck;
@@ -310,6 +630,38 @@ export async function deleteTruckProfile(truckId: string): Promise<void> {
       // Eliminado localmente
     }
   }
+}
+
+// ============================================================================
+// REPORTES COMUNITARIOS EN CARRETERA (`road_reports`)
+// ============================================================================
+
+interface RoadReportRow {
+  id: string;
+  user_id?: string | null;
+  type: IncidentType;
+  label: string;
+  comment?: string | null;
+  lat: number;
+  lng: number;
+  reported_by?: string | null;
+  created_at: string;
+}
+
+function mapRowToRoadReport(row: RoadReportRow): IncidentReport {
+  return {
+    id: row.id,
+    userId: row.user_id ?? undefined,
+    type: row.type,
+    label: row.label,
+    comment: row.comment || '',
+    coords: { lat: Number(row.lat), lng: Number(row.lng) },
+    timestamp: new Date(row.created_at).toLocaleTimeString('es-MX', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    reportedBy: row.reported_by || 'Operador en cabina',
+  };
 }
 
 export async function fetchRoadReports(): Promise<IncidentReport[]> {
@@ -335,23 +687,27 @@ export async function fetchRoadReports(): Promise<IncidentReport[]> {
   return readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
 }
 
-export async function insertRoadReport(report: IncidentReport): Promise<IncidentReport> {
+export async function insertRoadReport(
+  report: IncidentReport,
+  user?: UserProfile | null
+): Promise<IncidentReport> {
   const existing = readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
   const updated = [report, ...existing.filter((r) => r.id !== report.id)];
   writeLocal(STORAGE_KEYS.reports, updated);
 
-  if (supabase) {
+  if (supabase && user && !user.isGuest) {
     try {
       const { data, error } = await supabase
         .from('road_reports')
         .insert({
           id: report.id,
+          user_id: user.id,
           type: report.type,
           label: report.label,
-          comment: report.comment,
+          comment: report.comment.slice(0, 280),
           lat: report.coords.lat,
           lng: report.coords.lng,
-          reported_by: report.reportedBy || 'Operador en cabina',
+          reported_by: report.reportedBy || user.fullName || 'Operador en cabina',
           created_at: new Date().toISOString(),
         })
         .select()
@@ -368,9 +724,6 @@ export async function insertRoadReport(report: IncidentReport): Promise<Incident
   return report;
 }
 
-/**
- * Marca un reporte comunitario como "Ya no está / Resuelto" eliminándolo de `road_reports`
- */
 export async function resolveRoadReport(reportId: string): Promise<void> {
   const existing = readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
   const filtered = existing.filter((r) => r.id !== reportId);
@@ -419,6 +772,10 @@ export function subscribeToRoadReports(
   };
 }
 
+// ============================================================================
+// RUTAS AUTORIZADAS (`authorized_routes`)
+// ============================================================================
+
 export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
   if (supabase) {
     try {
@@ -429,6 +786,8 @@ export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
       if (!error && data && data.length > 0) {
         return data.map((row) => ({
           id: row.id,
+          userId: row.user_id ?? undefined,
+          companyName: row.company_name ?? undefined,
           code: row.code,
           title: row.title,
           originId: row.origin_id,
@@ -457,14 +816,19 @@ export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
   return readLocal<AuthorizedRoute[]>(STORAGE_KEYS.routes, SEED_AUTHORIZED_ROUTES);
 }
 
-export async function saveAuthorizedRoute(route: AuthorizedRoute): Promise<AuthorizedRoute> {
+export async function saveAuthorizedRoute(
+  route: AuthorizedRoute,
+  user?: UserProfile | null
+): Promise<AuthorizedRoute> {
   const existing = readLocal<AuthorizedRoute[]>(STORAGE_KEYS.routes, SEED_AUTHORIZED_ROUTES);
   writeLocal(STORAGE_KEYS.routes, [route, ...existing]);
 
-  if (supabase) {
+  if (supabase && user && !user.isGuest) {
     try {
       await supabase.from('authorized_routes').insert({
         id: route.id,
+        user_id: user.id,
+        company_name: user.companyName || 'Independiente',
         code: route.code,
         title: route.title,
         origin_id: route.originId,
@@ -487,4 +851,208 @@ export async function saveAuthorizedRoute(route: AuthorizedRoute): Promise<Autho
   }
 
   return route;
+}
+
+// ============================================================================
+// HISTORIAL DE VIAJES / BITÁCORA (`trip_history`)
+// ============================================================================
+
+interface TripHistoryRow {
+  id: string;
+  user_id?: string | null;
+  driver_name: string;
+  company_name: string;
+  economic_number?: string | null;
+  origin_id: string;
+  origin_name: string;
+  origin_lat: number;
+  origin_lng: number;
+  destination_id: string;
+  destination_name: string;
+  destination_lat: number;
+  destination_lng: number;
+  destination_urban_cdmx?: boolean;
+  truck_id: string;
+  truck_name: string;
+  truck_height: number;
+  truck_weight: number;
+  truck_axles: number;
+  is_hazmat?: boolean;
+  avoid_tolls?: boolean;
+  planned_distance_km: number;
+  actual_distance_km: number;
+  planned_duration_minutes: number;
+  actual_duration_minutes: number;
+  estimated_tolls_mxn: number;
+  actual_tolls_mxn: number;
+  diesel_cost_mxn: number;
+  other_expenses_mxn: number;
+  status: TripStatus;
+  notes?: string | null;
+  checklist_completed?: boolean;
+  checklist_json?: PreTripChecklist | null;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+function mapRowToTripRecord(row: TripHistoryRow): TripRecord {
+  return {
+    id: row.id,
+    userId: row.user_id || 'local',
+    driverName: row.driver_name,
+    companyName: row.company_name || 'Independiente',
+    economicNumber: row.economic_number ?? undefined,
+    originId: row.origin_id,
+    originName: row.origin_name,
+    originCoords: { lat: Number(row.origin_lat), lng: Number(row.origin_lng) },
+    destinationId: row.destination_id,
+    destinationName: row.destination_name,
+    destinationCoords: { lat: Number(row.destination_lat), lng: Number(row.destination_lng) },
+    destinationRequiresUrbanCDMX: Boolean(row.destination_urban_cdmx),
+    truckId: row.truck_id,
+    truckName: row.truck_name,
+    truckHeight: Number(row.truck_height),
+    truckWeight: Number(row.truck_weight),
+    truckAxles: Number(row.truck_axles),
+    isHazmat: Boolean(row.is_hazmat),
+    avoidTolls: Boolean(row.avoid_tolls),
+    plannedDistanceKm: Number(row.planned_distance_km),
+    actualDistanceKm: Number(row.actual_distance_km),
+    plannedDurationMinutes: Number(row.planned_duration_minutes),
+    actualDurationMinutes: Number(row.actual_duration_minutes),
+    estimatedTollsMXN: Number(row.estimated_tolls_mxn),
+    actualTollsMXN: Number(row.actual_tolls_mxn),
+    dieselCostMXN: Number(row.diesel_cost_mxn),
+    otherExpensesMXN: Number(row.other_expenses_mxn),
+    status: row.status,
+    notes: row.notes || '',
+    checklistCompleted: Boolean(row.checklist_completed),
+    checklist: row.checklist_json ?? undefined,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at ?? undefined,
+  };
+}
+
+function mapTripRecordToRow(trip: TripRecord, user?: UserProfile | null): TripHistoryRow {
+  return {
+    id: trip.id,
+    user_id: user && !user.isGuest ? user.id : null,
+    driver_name: trip.driverName,
+    company_name: trip.companyName || 'Independiente',
+    economic_number: trip.economicNumber || '',
+    origin_id: trip.originId,
+    origin_name: trip.originName,
+    origin_lat: trip.originCoords.lat,
+    origin_lng: trip.originCoords.lng,
+    destination_id: trip.destinationId,
+    destination_name: trip.destinationName,
+    destination_lat: trip.destinationCoords.lat,
+    destination_lng: trip.destinationCoords.lng,
+    destination_urban_cdmx: trip.destinationRequiresUrbanCDMX,
+    truck_id: trip.truckId,
+    truck_name: trip.truckName,
+    truck_height: trip.truckHeight,
+    truck_weight: trip.truckWeight,
+    truck_axles: trip.truckAxles,
+    is_hazmat: trip.isHazmat,
+    avoid_tolls: trip.avoidTolls,
+    planned_distance_km: trip.plannedDistanceKm,
+    actual_distance_km: trip.actualDistanceKm,
+    planned_duration_minutes: trip.plannedDurationMinutes,
+    actual_duration_minutes: trip.actualDurationMinutes,
+    estimated_tolls_mxn: trip.estimatedTollsMXN,
+    actual_tolls_mxn: trip.actualTollsMXN,
+    diesel_cost_mxn: trip.dieselCostMXN,
+    other_expenses_mxn: trip.otherExpensesMXN,
+    status: trip.status,
+    notes: trip.notes.slice(0, 400),
+    checklist_completed: trip.checklistCompleted,
+    checklist_json: trip.checklist ?? null,
+    started_at: trip.startedAt,
+    finished_at: trip.finishedAt ?? null,
+  };
+}
+
+export async function fetchTripHistory(user: UserProfile | null): Promise<TripRecord[]> {
+  if (supabase && user && !user.isGuest) {
+    try {
+      const { data, error } = await supabase
+        .from('trip_history')
+        .select('*')
+        .order('started_at', { ascending: false })
+        .limit(100);
+
+      if (!error && data) {
+        const mapped = (data as TripHistoryRow[]).map(mapRowToTripRecord);
+        writeLocal(STORAGE_KEYS.trips, mapped);
+        return mapped;
+      }
+    } catch {
+      // Respaldo local
+    }
+  }
+
+  const allLocal = readLocal<TripRecord[]>(STORAGE_KEYS.trips, []);
+  if (!user) return allLocal;
+  if (user.role === 'admin_flotilla' && user.companyName !== 'Independiente') {
+    return allLocal.filter(
+      (t) => t.userId === user.id || t.companyName === user.companyName
+    );
+  }
+  return allLocal.filter((t) => t.userId === user.id || user.isGuest);
+}
+
+export async function startTripRecord(
+  trip: TripRecord,
+  user?: UserProfile | null
+): Promise<TripRecord> {
+  const existing = readLocal<TripRecord[]>(STORAGE_KEYS.trips, []);
+  writeLocal(STORAGE_KEYS.trips, [trip, ...existing.filter((t) => t.id !== trip.id)]);
+
+  if (supabase && user && !user.isGuest) {
+    try {
+      await supabase.from('trip_history').insert(mapTripRecordToRow(trip, user));
+    } catch {
+      // Guardado local ya exitoso
+    }
+  }
+
+  return trip;
+}
+
+export async function finishTripRecord(
+  trip: TripRecord,
+  user?: UserProfile | null
+): Promise<TripRecord> {
+  const existing = readLocal<TripRecord[]>(STORAGE_KEYS.trips, []);
+  const exists = existing.some((t) => t.id === trip.id);
+  const nextList = exists
+    ? existing.map((t) => (t.id === trip.id ? trip : t))
+    : [trip, ...existing];
+  writeLocal(STORAGE_KEYS.trips, nextList);
+
+  if (supabase && user && !user.isGuest) {
+    try {
+      await supabase
+        .from('trip_history')
+        .upsert(mapTripRecordToRow(trip, user), { onConflict: 'id' });
+    } catch {
+      // Guardado local ya exitoso
+    }
+  }
+
+  return trip;
+}
+
+export async function deleteTripRecord(tripId: string): Promise<void> {
+  const existing = readLocal<TripRecord[]>(STORAGE_KEYS.trips, []);
+  writeLocal(STORAGE_KEYS.trips, existing.filter((t) => t.id !== tripId));
+
+  if (supabase) {
+    try {
+      await supabase.from('trip_history').delete().eq('id', tripId);
+    } catch {
+      // Eliminado localmente
+    }
+  }
 }

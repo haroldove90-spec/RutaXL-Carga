@@ -8,9 +8,12 @@ import {
   LatLng,
   OriginOption,
   predefinedTrucks,
+  PreTripChecklist,
   RouteResult,
   RoutingMode,
+  TripRecord,
   TruckProfile,
+  UserProfile,
 } from './types';
 import {
   computeTruckRoutes,
@@ -27,27 +30,61 @@ import {
   haversineMeters,
 } from './utils/geo';
 import {
+  deleteTripRecord,
   deleteTruckProfile,
   fetchAuthorizedRoutes,
   fetchRoadReports,
+  fetchTripHistory,
   fetchTruckProfiles,
+  finishTripRecord,
+  getCurrentUserProfile,
   insertRoadReport,
+  onAuthSessionChange,
   resolveRoadReport,
   saveAuthorizedRoute,
+  signOutUser,
+  startTripRecord,
   subscribeToRoadReports,
+  updateUserProfile,
   upsertTruckProfile,
 } from './lib/supabase';
 import { reverseGeocodeHere } from './services/hereApi';
+import { AuthScreen } from './components/AuthScreen';
 import { TruckSelector } from './components/TruckSelector';
 import { MapView } from './components/MapView';
-import { NavigationOverlay } from './components/NavigationOverlay';
+import { FinishTripPayload, NavigationOverlay } from './components/NavigationOverlay';
+import { TripHistoryView } from './components/TripHistoryView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 
 const ROUTE_LOADED_VOICE_MESSAGE =
   'Ruta cargada. Verifique dimensiones de su unidad y restricciones de peso antes de iniciar';
 
+const GUEST_PROFILE: UserProfile = {
+  id: 'guest-local',
+  email: '',
+  fullName: 'Operador Invitado',
+  role: 'operador',
+  companyName: 'Independiente',
+  economicNumber: '',
+  licenseType: 'Federal Tipo B',
+  isGuest: true,
+};
+
+const SPLASH_LOGO_URL = 'https://daloocomercializadora.com.mx/rutapesadalogo.png';
+
 export default function App() {
-  const [view, setView] = useState<AppView>('select');
+  const [view, setView] = useState<AppView>('auth');
+  const [previousView, setPreviousView] = useState<'select' | 'map'>('select');
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
+  const [showSplash, setShowSplash] = useState<boolean>(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setShowSplash(false), 1200);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const activeUser = currentUser || GUEST_PROFILE;
 
   // Perfiles de camión sincronizados con Supabase (`truck_profiles`) y respaldo local
   const [trucks, setTrucks] = useState<TruckProfile[]>(predefinedTrucks);
@@ -99,9 +136,11 @@ export default function App() {
   const [selectedRouteIndex, setSelectedRouteIndex] = useState<number>(0);
   const route = routes[selectedRouteIndex] || routes[0];
 
-  // Reportes en carretera (`road_reports`) y rutas autorizadas (`authorized_routes`)
+  // Reportes en carretera (`road_reports`), rutas autorizadas (`authorized_routes`) e historial (`trip_history`)
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [authorizedRoutes, setAuthorizedRoutes] = useState<AuthorizedRoute[]>([]);
+  const [tripHistory, setTripHistory] = useState<TripRecord[]>([]);
+  const [activeTrip, setActiveTrip] = useState<TripRecord | null>(null);
 
   // Estado de navegación activa
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
@@ -110,26 +149,62 @@ export default function App() {
   const [speedKmh, setSpeedKmh] = useState<number>(82);
   const [hasRealSpeed, setHasRealSpeed] = useState<boolean>(false);
   const [isOffRoute, setIsOffRoute] = useState<boolean>(false);
+  const [hasArrivedDestination, setHasArrivedDestination] = useState<boolean>(false);
   const [proximityAlert, setProximityAlert] = useState<string | null>(null);
 
   // Control de anuncios únicos por sesión de navegación
   const announcedManeuverIdsRef = useRef<Set<string>>(new Set());
   const announcedProximityIdsRef = useRef<Set<string>>(new Set());
   const offRouteAnnouncedRef = useRef<boolean>(false);
+  const arrivalAnnouncedRef = useRef<boolean>(false);
   const proximityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Cargar `truck_profiles`, `road_reports` y `authorized_routes` desde Supabase (con respaldo local)
+  // 1. Verificar sesión de usuario al iniciar (Supabase Auth o respaldo local)
   useEffect(() => {
     let active = true;
-    Promise.all([fetchTruckProfiles(), fetchRoadReports(), fetchAuthorizedRoutes()]).then(
-      ([truckData, loadedReports, loadedRoutes]) => {
-        if (!active) return;
-        setTrucks(truckData.trucks);
-        setSelectedTruck(truckData.selectedTruck);
-        setIncidents(loadedReports);
-        setAuthorizedRoutes(loadedRoutes);
+    getCurrentUserProfile().then((profile) => {
+      if (!active) return;
+      if (profile) {
+        setCurrentUser(profile);
+        setView('select');
+      } else {
+        setView('auth');
       }
-    );
+      setIsAuthChecking(false);
+    });
+
+    const unsubAuth = onAuthSessionChange((profile) => {
+      if (!active) return;
+      if (profile) {
+        setCurrentUser(profile);
+        setView((prev) => (prev === 'auth' ? 'select' : prev));
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, []);
+
+  // 2. Cargar datos de flotilla, reportes e historial para el usuario activo
+  useEffect(() => {
+    if (isAuthChecking || !currentUser) return;
+    let active = true;
+
+    Promise.all([
+      fetchTruckProfiles(currentUser),
+      fetchRoadReports(),
+      fetchAuthorizedRoutes(),
+      fetchTripHistory(currentUser),
+    ]).then(([truckData, loadedReports, loadedRoutes, loadedTrips]) => {
+      if (!active) return;
+      setTrucks(truckData.trucks);
+      setSelectedTruck(truckData.selectedTruck);
+      setIncidents(loadedReports);
+      setAuthorizedRoutes(loadedRoutes);
+      setTripHistory(loadedTrips);
+    });
 
     const unsubscribe = subscribeToRoadReports(
       (incomingReport) => {
@@ -147,7 +222,7 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [currentUser, isAuthChecking]);
 
   useEffect(() => {
     return () => {
@@ -306,9 +381,22 @@ export default function App() {
     avoidTolls,
   ]);
 
-  // Navegación GPS real: avance automático sobre polilínea, cambio de maniobra, fuera de ruta (>180m) y alertas de proximidad (<1km)
+  // Navegación GPS real: avance automático, cambio de maniobra, desvío (>180m), llegada (<250m) y alertas de proximidad (<1km)
   useEffect(() => {
     if (view !== 'navigate' || gpsSource !== 'gps' || !route.polyline.length) return;
+
+    // 0) Detección de llegada al destino (< 250 m)
+    const distToDestination = haversineMeters(gpsCoords, route.destination.coords);
+    if (distToDestination <= 250 && !arrivalAnnouncedRef.current) {
+      arrivalAnnouncedRef.current = true;
+      setHasArrivedDestination(true);
+      if (voiceEnabled) {
+        speakSpanish(
+          'Has llegado a tu destino. Confirma el cierre del viaje para guardarlo en tu bitácora.',
+          true
+        );
+      }
+    }
 
     const { index: closestIdx, distanceMeters } = findClosestPolylinePoint(
       gpsCoords,
@@ -424,14 +512,45 @@ export default function App() {
     [voiceEnabled]
   );
 
-  // Al seleccionar una unidad: guardar selección en Supabase (`truck_profiles`)
+  // Handlers de autenticación y perfil
+  const handleAuthenticated = (user: UserProfile) => {
+    setCurrentUser(user);
+    setView('select');
+  };
+
+  const handleContinueAsGuest = () => {
+    setCurrentUser(GUEST_PROFILE);
+    setView('select');
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    setCurrentUser(null);
+    setActiveTrip(null);
+    setView('auth');
+  };
+
+  const handleUpdateProfile = async (updates: Partial<UserProfile>) => {
+    if (!currentUser || currentUser.isGuest) return;
+    const saved = await updateUserProfile({ ...updates, id: currentUser.id });
+    if (saved) {
+      setCurrentUser(saved);
+    }
+  };
+
+  const handleOpenHistory = (from: 'select' | 'map') => {
+    setPreviousView(from);
+    setView('history');
+  };
+
+  // Al seleccionar una unidad: guardar selección en Supabase (`truck_profiles` + `profiles.default_truck_id`)
   const handleSelectPreset = (truck: TruckProfile) => {
     const chosen = { ...truck };
     setSelectedTruck(chosen);
-    void upsertTruckProfile(chosen, true);
+    void upsertTruckProfile(chosen, true, activeUser);
   };
 
-  // Al editar medidas de una unidad: actualizar lista y guardar en Supabase (`truck_profiles`) con debounce
+  // Al editar medidas de una unidad: actualizar lista y guardar en Supabase con debounce
   const handleUpdateField = (
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
     value: number
@@ -444,7 +563,7 @@ export default function App() {
         clearTimeout(editSaveTimerRef.current);
       }
       editSaveTimerRef.current = setTimeout(() => {
-        void upsertTruckProfile(updated, true);
+        void upsertTruckProfile(updated, true, activeUser);
       }, 450);
 
       return updated;
@@ -456,7 +575,7 @@ export default function App() {
     setSelectedTruck((prev) => {
       const updated = { ...prev, hazmat: enabled };
       setTrucks((list) => list.map((t) => (t.id === updated.id ? updated : t)));
-      void upsertTruckProfile(updated, true);
+      void upsertTruckProfile(updated, true, activeUser);
       return updated;
     });
   };
@@ -468,10 +587,11 @@ export default function App() {
       id: `custom-${Date.now()}`,
       name,
       shortName: name,
-      companyName: 'Mi Flotilla',
+      companyName: activeUser.companyName || 'Mi Flotilla',
+      userId: activeUser.isGuest ? undefined : activeUser.id,
       isCustom: true,
     };
-    const saved = await upsertTruckProfile(created, true);
+    const saved = await upsertTruckProfile(created, true, activeUser);
     setTrucks((prev) => [...prev, saved]);
     setSelectedTruck(saved);
   };
@@ -484,14 +604,14 @@ export default function App() {
       if (selectedTruck.id === truckId) {
         const fallback = remaining[1] || remaining[0] || predefinedTrucks[1];
         setSelectedTruck(fallback);
-        void upsertTruckProfile(fallback, true);
+        void upsertTruckProfile(fallback, true, activeUser);
       }
       return remaining;
     });
   };
 
   const handleConfirmUnit = () => {
-    void upsertTruckProfile(selectedTruck, true);
+    void upsertTruckProfile(selectedTruck, true, activeUser);
     pendingVoiceAnnounceRef.current = true;
     setView('map');
   };
@@ -547,7 +667,7 @@ export default function App() {
         : MEXICAN_DESTINATIONS[0]);
 
     setSelectedTruck(foundTruck);
-    void upsertTruckProfile(foundTruck, true);
+    void upsertTruckProfile(foundTruck, true, activeUser);
     setSelectedOrigin(foundOrigin);
     setSelectedDestination(foundDest);
     pendingVoiceAnnounceRef.current = true;
@@ -568,25 +688,78 @@ export default function App() {
       destinationRequiresUrbanCDMX: selectedDestination.requiresUrbanCDMX,
       assignedTruckId: selectedTruck.id,
       assignedDriver: driverName,
+      companyName: activeUser.companyName,
       notes: `${selectedTruck.shortName} · ${route.highwaySummary}`,
       status: 'Activa',
     };
-    const saved = await saveAuthorizedRoute(newAuthRoute);
+    const saved = await saveAuthorizedRoute(newAuthRoute, activeUser);
     setAuthorizedRoutes((prev) => [saved, ...prev]);
   };
 
-  const handleStartNavigation = () => {
+  // Iniciar navegación + abrir registro automático de viaje en `trip_history`
+  const handleStartNavigation = async (checklist?: PreTripChecklist) => {
     if (!route.safe) return;
+
     announcedManeuverIdsRef.current.clear();
     announcedProximityIdsRef.current.clear();
     offRouteAnnouncedRef.current = false;
+    arrivalAnnouncedRef.current = false;
     setIsOffRoute(false);
+    setHasArrivedDestination(false);
     setProximityAlert(null);
     setManeuverStepIndex(0);
     setTruckProgressIndex(0);
     if (!hasRealSpeed) {
       setSpeedKmh(selectedTruck.weight > 45 ? 74 : 82);
     }
+
+    const checklistDone = Boolean(
+      checklist &&
+        checklist.brakesAirOk &&
+        checklist.lightsTiresOk &&
+        checklist.heightVerified &&
+        checklist.cartaPorteReady
+    );
+
+    const newTrip: TripRecord = {
+      id: `trip-${Date.now()}`,
+      userId: activeUser.id,
+      driverName: activeUser.fullName,
+      companyName: activeUser.companyName || 'Independiente',
+      economicNumber: activeUser.economicNumber || '',
+      originId: selectedOrigin.id,
+      originName: activeOriginName,
+      originCoords: activeOriginCoords,
+      destinationId: selectedDestination.id,
+      destinationName: selectedDestination.name,
+      destinationCoords: selectedDestination.coords,
+      destinationRequiresUrbanCDMX: selectedDestination.requiresUrbanCDMX,
+      truckId: selectedTruck.id,
+      truckName: selectedTruck.name,
+      truckHeight: selectedTruck.height,
+      truckWeight: selectedTruck.weight,
+      truckAxles: selectedTruck.axles,
+      isHazmat: Boolean(selectedTruck.hazmat),
+      avoidTolls,
+      plannedDistanceKm: route.distanceKm,
+      actualDistanceKm: 0,
+      plannedDurationMinutes: route.durationMinutes,
+      actualDurationMinutes: 0,
+      estimatedTollsMXN: route.estimatedTollsMXN,
+      actualTollsMXN: route.estimatedTollsMXN,
+      dieselCostMXN: 0,
+      otherExpensesMXN: 0,
+      status: 'en_curso',
+      notes: '',
+      checklistCompleted: checklistDone,
+      checklist,
+      startedAt: new Date().toISOString(),
+    };
+
+    setActiveTrip(newTrip);
+    setTripHistory((prev) => [newTrip, ...prev]);
+    void startTripRecord(newTrip, activeUser);
+
     setView('navigate');
     if (voiceEnabled && route.maneuvers[0]) {
       announcedManeuverIdsRef.current.add(route.maneuvers[0].id);
@@ -595,6 +768,114 @@ export default function App() {
         true
       );
     }
+  };
+
+  // Cálculo real de km y minutos restantes según polilínea recorrida
+  const totalPolylineKm = useMemo(
+    () => computeRemainingKmFromIndex(route.polyline, 0),
+    [route.polyline]
+  );
+
+  const rawRemainingKm = useMemo(
+    () => computeRemainingKmFromIndex(route.polyline, truckProgressIndex),
+    [route.polyline, truckProgressIndex]
+  );
+
+  const remainingFraction =
+    totalPolylineKm > 0.1
+      ? Math.min(1, Math.max(0, rawRemainingKm / totalPolylineKm))
+      : route.polyline.length > 1
+        ? 1 - truckProgressIndex / (route.polyline.length - 1)
+        : 1;
+
+  const remainingKm = Math.max(
+    0,
+    totalPolylineKm > 0.5
+      ? Math.round(rawRemainingKm)
+      : Math.round(route.distanceKm * remainingFraction)
+  );
+
+  const remainingMinutes = Math.max(
+    1,
+    Math.round(route.durationMinutes * remainingFraction)
+  );
+
+  // Cerrar viaje y guardar gastos, duración real y notas en `trip_history`
+  const handleFinishTrip = async (payload: FinishTripPayload) => {
+    const nowIso = new Date().toISOString();
+    const startedMs = activeTrip ? new Date(activeTrip.startedAt).getTime() : Date.now();
+    const elapsedMinutes = Math.max(1, Math.round((Date.now() - startedMs) / 60000));
+    const coveredKm =
+      payload.status === 'completado'
+        ? route.distanceKm
+        : Math.max(1, Math.round(route.distanceKm - remainingKm));
+
+    if (activeTrip) {
+      const completedTrip: TripRecord = {
+        ...activeTrip,
+        status: payload.status,
+        actualDistanceKm: coveredKm,
+        actualDurationMinutes: elapsedMinutes,
+        actualTollsMXN: payload.actualTollsMXN,
+        dieselCostMXN: payload.dieselCostMXN,
+        otherExpensesMXN: payload.otherExpensesMXN,
+        notes: payload.notes,
+        finishedAt: nowIso,
+      };
+
+      const saved = await finishTripRecord(completedTrip, activeUser);
+      setTripHistory((prev) => {
+        const exists = prev.some((t) => t.id === saved.id);
+        return exists ? prev.map((t) => (t.id === saved.id ? saved : t)) : [saved, ...prev];
+      });
+    }
+
+    setActiveTrip(null);
+    setHasArrivedDestination(false);
+    setPreviousView('map');
+    setView('history');
+
+    if (voiceEnabled) {
+      speakSpanish('Viaje guardado en tu bitácora.', true);
+    }
+  };
+
+  // Repetir un viaje del historial con un toque
+  const handleRepeatTrip = (trip: TripRecord) => {
+    const foundTruck = trucks.find((t) => t.id === trip.truckId) || selectedTruck;
+    const restoredOrigin: OriginOption =
+      MEXICAN_ORIGINS.find((o) => o.id === trip.originId) || {
+        id: trip.originId,
+        name: trip.originName,
+        region: 'Historial de viajes',
+        coords: trip.originCoords,
+      };
+
+    const restoredDest: DestinationOption =
+      MEXICAN_DESTINATIONS.find((d) => d.id === trip.destinationId) || {
+        id: trip.destinationId,
+        name: trip.destinationName,
+        region: 'Historial de viajes',
+        highwayCode: trip.destinationRequiresUrbanCDMX
+          ? 'Zona Urbana CDMX · Historial'
+          : 'Corredor Frecuente · HERE',
+        coords: trip.destinationCoords,
+        requiresUrbanCDMX: trip.destinationRequiresUrbanCDMX,
+        roadClassification: trip.destinationRequiresUrbanCDMX ? 'URBANA' : 'ET',
+        description: trip.destinationName,
+      };
+
+    setSelectedTruck(foundTruck);
+    setSelectedOrigin(restoredOrigin);
+    setSelectedDestination(restoredDest);
+    setAvoidTolls(trip.avoidTolls);
+    pendingVoiceAnnounceRef.current = true;
+    setView('map');
+  };
+
+  const handleDeleteTrip = async (tripId: string) => {
+    setTripHistory((prev) => prev.filter((t) => t.id !== tripId));
+    await deleteTripRecord(tripId);
   };
 
   const handleRecalculateFromGps = async () => {
@@ -667,7 +948,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [view, selectedTruck.weight, hasRealSpeed]);
 
-  // Al enviar un reporte vial: insertar en Supabase (`road_reports`) con lat, lng, tipo, comentario y fecha/hora
+  // Al enviar un reporte vial: firmar con nombre/económico real del operador e insertar en Supabase
   const handleSubmitIncident = async (type: IncidentType, label: string, comment: string) => {
     const currentPoint =
       gpsSource === 'gps'
@@ -683,6 +964,10 @@ export default function App() {
       .toString()
       .padStart(2, '0')}`;
 
+    const reporterDisplay = activeUser.isGuest
+      ? selectedTruck.shortName
+      : `${activeUser.fullName}${activeUser.economicNumber ? ` (${activeUser.economicNumber})` : ''}`;
+
     const newIncident: IncidentReport = {
       id: `rep-${Date.now()}`,
       type,
@@ -690,10 +975,11 @@ export default function App() {
       comment,
       coords: { lat: currentPoint[0], lng: currentPoint[1] },
       timestamp,
-      reportedBy: selectedTruck.shortName,
+      reportedBy: reporterDisplay,
+      userId: activeUser.isGuest ? undefined : activeUser.id,
     };
 
-    const saved = await insertRoadReport(newIncident);
+    const saved = await insertRoadReport(newIncident, activeUser);
     setIncidents((prev) => {
       if (prev.some((r) => r.id === saved.id)) return prev;
       return [saved, ...prev];
@@ -710,57 +996,54 @@ export default function App() {
     await resolveRoadReport(incidentId);
   };
 
-  // Cálculo real de km y minutos restantes según polilínea recorrida
-  const totalPolylineKm = useMemo(
-    () => computeRemainingKmFromIndex(route.polyline, 0),
-    [route.polyline]
-  );
-
-  const rawRemainingKm = useMemo(
-    () => computeRemainingKmFromIndex(route.polyline, truckProgressIndex),
-    [route.polyline, truckProgressIndex]
-  );
-
-  const remainingFraction =
-    totalPolylineKm > 0.1
-      ? Math.min(1, Math.max(0, rawRemainingKm / totalPolylineKm))
-      : route.polyline.length > 1
-        ? 1 - truckProgressIndex / (route.polyline.length - 1)
-        : 1;
-
-  const remainingKm = Math.max(
-    0,
-    totalPolylineKm > 0.5
-      ? Math.round(rawRemainingKm)
-      : Math.round(route.distanceKm * remainingFraction)
-  );
-
-  const remainingMinutes = Math.max(
-    1,
-    Math.round(route.durationMinutes * remainingFraction)
-  );
+  if (showSplash || isAuthChecking) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#0E1820] flex flex-col items-center justify-center px-6">
+        <img
+          src={SPLASH_LOGO_URL}
+          alt="Ruta Pesada"
+          className="w-64 sm:w-72 h-auto object-contain select-none"
+        />
+        <div className="mt-8 w-44 h-1 rounded-full bg-[#1A2C3A] overflow-hidden">
+          <div className="h-full w-2/3 rounded-full bg-[#7ED21B] animate-pulse" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>
       <OfflineIndicator />
 
+      {view === 'auth' && (
+        <AuthScreen
+          onAuthenticated={handleAuthenticated}
+          onContinueAsGuest={handleContinueAsGuest}
+        />
+      )}
+
       {view === 'select' && (
         <TruckSelector
+          user={activeUser}
           trucks={trucks}
           selectedTruck={selectedTruck}
           authorizedRoutes={authorizedRoutes}
+          tripsCount={tripHistory.length}
           onSelectPreset={handleSelectPreset}
           onUpdateField={handleUpdateField}
           onToggleHazmat={handleToggleHazmat}
           onSaveCustomTruck={handleSaveCustomTruck}
           onDeleteCustomTruck={handleDeleteCustomTruck}
           onLaunchAuthorizedRoute={handleLaunchAuthorizedRoute}
+          onOpenHistory={() => handleOpenHistory('select')}
+          onOpenAuth={() => setView('auth')}
           onConfirm={handleConfirmUnit}
         />
       )}
 
       {view === 'map' && (
         <MapView
+          user={activeUser}
           truck={selectedTruck}
           origin={activeOriginCoords}
           liveGpsCoords={gpsCoords}
@@ -785,6 +1068,7 @@ export default function App() {
           onLaunchAuthorizedRoute={handleLaunchAuthorizedRoute}
           onAuthorizeCurrentRoute={handleAuthorizeCurrentRoute}
           onResolveIncident={handleResolveIncident}
+          onOpenHistory={() => handleOpenHistory('map')}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
           onReplayVoice={() => announceRoute(route.safe, route.alertMessage)}
           onBackToUnit={() => setView('select')}
@@ -808,12 +1092,27 @@ export default function App() {
           voiceEnabled={voiceEnabled}
           isOffRoute={isOffRoute}
           proximityAlert={proximityAlert}
+          tripStartedAt={activeTrip?.startedAt ?? null}
+          hasArrivedDestination={hasArrivedDestination}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
           onAdvanceStep={handleAdvanceStep}
           onRecalculateFromGps={handleRecalculateFromGps}
           onRecenterGps={requestGeolocation}
-          onExitNavigation={() => setView('map')}
+          onFinishTrip={handleFinishTrip}
           onSubmitIncident={handleSubmitIncident}
+        />
+      )}
+
+      {view === 'history' && (
+        <TripHistoryView
+          user={activeUser}
+          trips={tripHistory}
+          onBack={() => setView(previousView)}
+          onRepeatTrip={handleRepeatTrip}
+          onDeleteTrip={handleDeleteTrip}
+          onUpdateProfile={handleUpdateProfile}
+          onSignOut={handleSignOut}
+          onGoToAuth={() => setView('auth')}
         />
       )}
     </>

@@ -15,12 +15,12 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'RutaXL Carga — GPS Transporte Pesado',
-          short_name: 'RutaXL',
+          name: 'Ruta Pesada',
+          short_name: 'Ruta Pesada',
           description:
             'Navegación GPS profesional para operadores de camiones de carga pesada en México con perfiles SCT, alertas de puentes bajos y reportes comunitarios.',
-          theme_color: '#11131A',
-          background_color: '#11131A',
+          theme_color: '#0E1820',
+          background_color: '#0E1820',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
@@ -28,22 +28,16 @@ export default defineConfig(() => {
           lang: 'es-MX',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'https://daloocomercializadora.com.mx/rutapesadaicono.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'https://daloocomercializadora.com.mx/rutapesadaicono.png',
               sizes: '512x512',
               type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
+              purpose: 'any maskable',
             },
           ],
         },
@@ -65,13 +59,27 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/[a-d]\.basemaps\.cartocdn\.com\/.*/i,
+              urlPattern: /^https:\/\/maps\.hereapi\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'dark-map-tiles-cache',
+                cacheName: 'here-map-tiles-cache',
                 expiration: {
                   maxEntries: 250,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/daloocomercializadora\.com\.mx\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'brand-assets-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

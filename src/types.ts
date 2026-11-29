@@ -1,5 +1,65 @@
 export type TruckVisualType = 'torton' | 'sencillo' | 'full' | 'rabon';
 
+export type UserRole = 'operador' | 'admin_flotilla';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  companyName: string;
+  economicNumber: string;
+  licenseType: string;
+  defaultTruckId?: string;
+  isGuest?: boolean;
+  createdAt?: string;
+}
+
+export interface PreTripChecklist {
+  brakesAirOk: boolean;
+  lightsTiresOk: boolean;
+  heightVerified: boolean;
+  cartaPorteReady: boolean;
+}
+
+export type TripStatus = 'en_curso' | 'completado' | 'cancelado';
+
+export interface TripRecord {
+  id: string;
+  userId: string;
+  driverName: string;
+  companyName: string;
+  economicNumber?: string;
+  originId: string;
+  originName: string;
+  originCoords: LatLng;
+  destinationId: string;
+  destinationName: string;
+  destinationCoords: LatLng;
+  destinationRequiresUrbanCDMX: boolean;
+  truckId: string;
+  truckName: string;
+  truckHeight: number;
+  truckWeight: number;
+  truckAxles: number;
+  isHazmat: boolean;
+  avoidTolls: boolean;
+  plannedDistanceKm: number;
+  actualDistanceKm: number;
+  plannedDurationMinutes: number;
+  actualDurationMinutes: number;
+  estimatedTollsMXN: number;
+  actualTollsMXN: number;
+  dieselCostMXN: number;
+  otherExpensesMXN: number;
+  status: TripStatus;
+  notes: string;
+  checklistCompleted: boolean;
+  checklist?: PreTripChecklist;
+  startedAt: string;
+  finishedAt?: string;
+}
+
 export interface TruckProfile {
   id: string;
   name: string;
@@ -14,6 +74,7 @@ export interface TruckProfile {
   sctClass: string;
   restrictionNote?: string;
   companyName?: string;
+  userId?: string;
   isCustom?: boolean;
   hazmat?: boolean; // Carga peligrosa (NOM-002-SCT / HERE shippedHazardousGoods)
 }
@@ -78,7 +139,7 @@ export const predefinedTrucks: TruckProfile[] = [
   },
 ];
 
-export type AppView = 'select' | 'map' | 'navigate';
+export type AppView = 'auth' | 'select' | 'map' | 'navigate' | 'history';
 
 export type RoutingMode = 'demo' | 'here';
 
@@ -177,6 +238,7 @@ export interface IncidentReport {
   coords: LatLng;
   timestamp: string;
   reportedBy?: string;
+  userId?: string;
 }
 
 export interface AuthorizedRoute {
@@ -192,6 +254,8 @@ export interface AuthorizedRoute {
   destinationRequiresUrbanCDMX?: boolean;
   assignedTruckId: string;
   assignedDriver: string;
+  companyName?: string;
+  userId?: string;
   notes: string;
   status: 'Activa' | 'Completada' | 'En Revisión';
 }

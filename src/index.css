@@ -12,20 +12,20 @@
   body,
   #root {
     height: 100%;
-    background-color: #11131a;
+    background-color: #0e1820;
     color: #f1f5f9;
     font-family: var(--font-sans);
     overscroll-behavior: none;
   }
 }
 
-/* Dark tactical map base styling for Leaflet */
+/* Dark tactical map base styling for Leaflet aligned to #0E1820 */
 .leaflet-container {
-  background-color: #141923 !important;
+  background-color: #0e1820 !important;
   background-image:
-    radial-gradient(circle at 50% 45%, rgba(30, 41, 59, 0.55) 0%, rgba(17, 20, 29, 0.95) 80%),
-    linear-gradient(rgba(148, 163, 184, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+    radial-gradient(circle at 50% 45%, rgba(26, 44, 58, 0.55) 0%, rgba(14, 24, 32, 0.96) 80%),
+    linear-gradient(rgba(126, 210, 27, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(126, 210, 27, 0.04) 1px, transparent 1px);
   background-size: 100% 100%, 40px 40px, 40px 40px;
   font-family: var(--font-sans) !important;
 }
@@ -36,30 +36,30 @@
 
 /* Filtro nocturno solo para el respaldo gratuito de OpenStreetMap */
 .osm-dark-tiles {
-  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(0.85);
+  filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(94%) saturate(0.85);
 }
 
 .leaflet-control-attribution {
-  background: rgba(17, 19, 26, 0.72) !important;
-  color: rgba(148, 163, 184, 0.7) !important;
+  background: rgba(14, 24, 32, 0.78) !important;
+  color: rgba(148, 163, 184, 0.75) !important;
   font-size: 10px !important;
   backdrop-filter: blur(4px);
 }
 
 .leaflet-control-attribution a {
-  color: rgba(148, 163, 184, 0.85) !important;
+  color: rgba(253, 190, 32, 0.85) !important;
 }
 
 .leaflet-popup-content-wrapper {
-  background: #1b202d !important;
+  background: #14222d !important;
   color: #f1f5f9 !important;
-  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  border: 1px solid rgba(126, 210, 27, 0.25) !important;
   border-radius: 12px !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6) !important;
 }
 
 .leaflet-popup-tip {
-  background: #1b202d !important;
+  background: #14222d !important;
 }
 
 .leaflet-div-icon {
