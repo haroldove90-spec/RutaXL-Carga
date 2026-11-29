@@ -91,10 +91,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         lineJoin: 'round',
       }).addTo(group);
 
-      // En navegación activa, traza el tramo inmediato en verde brillante sobre cian (estilo referencia)
+      // En navegación activa, traza el tramo inmediato en verde brillante sobre cian
       if (isNavigating && route.safe && route.polyline.length >= 2) {
         const clampedIdx = Math.min(truckProgressIndex, route.polyline.length - 2);
-        const immediateSegment = route.polyline.slice(clampedIdx, clampedIdx + 2);
+        const segmentEnd = Math.min(route.polyline.length, clampedIdx + 15);
+        const immediateSegment = route.polyline.slice(clampedIdx, segmentEnd);
         L.polyline(immediateSegment, {
           color: '#22c55e',
           weight: 6,
@@ -184,23 +185,25 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       map.setView([center.lat, center.lng], 12);
     }
 
-    // Marcadores de incidencias reportadas por operadores
+    // Marcadores de incidencias comunitarias reportadas por operadores
     incidents.forEach((inc) => {
-      const colorMap: Record<IncidentReport['type'], string> = {
-        reten: '#facc15',
-        accidente: '#f59e0b',
-        cierre: '#fb923c',
-        puente_bajo: '#f97316',
+      const colorMap: Record<IncidentReport['type'], { bg: string; text: string }> = {
+        puente_bajo: { bg: '#f97316', text: '#111827' },
+        calle_estrecha: { bg: '#facc15', text: '#111827' },
+        bloqueo: { bg: '#ef4444', text: '#ffffff' },
+        paradero_seguro: { bg: '#22c55e', text: '#052e16' },
+        reten: { bg: '#eab308', text: '#111827' },
+        accidente: { bg: '#f59e0b', text: '#111827' },
       };
-      const bg = colorMap[inc.type];
+      const palette = colorMap[inc.type] || { bg: '#f97316', text: '#111827' };
       const incIcon = L.divIcon({
-        html: `<div style="padding:4px 8px;border-radius:9999px;background:${bg};color:#111827;font-size:11px;font-weight:800;white-space:nowrap;border:2px solid #111827;box-shadow:0 4px 12px rgba(0,0,0,0.55);">${inc.label}</div>`,
-        iconSize: [110, 28],
-        iconAnchor: [55, 14],
+        html: `<div style="padding:4px 9px;border-radius:9999px;background:${palette.bg};color:${palette.text};font-size:11px;font-weight:800;white-space:nowrap;border:2px solid #111827;box-shadow:0 4px 12px rgba(0,0,0,0.55);">${inc.label}</div>`,
+        iconSize: [120, 28],
+        iconAnchor: [60, 14],
       });
       L.marker([inc.coords.lat, inc.coords.lng], { icon: incIcon })
         .bindPopup(
-          `<div style="font-size:12px;"><strong>${inc.label}</strong><br/><span style="color:#cbd5e1;">${inc.comment || 'Reportado en cabina'}</span><br/><span style="color:#94a3b8;">${inc.timestamp}</span></div>`
+          `<div style="font-size:12px;line-height:1.4;"><strong>${inc.label}</strong><br/><span style="color:#cbd5e1;">${inc.comment || 'Reportado en cabina'}</span><br/><span style="color:#94a3b8;">${inc.reportedBy || 'Operador'} · ${inc.timestamp}</span></div>`
         )
         .addTo(group);
     });

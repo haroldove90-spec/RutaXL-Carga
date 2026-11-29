@@ -13,6 +13,8 @@ export interface TruckProfile {
   restrictedToETAndA?: boolean;
   sctClass: string;
   restrictionNote?: string;
+  companyName?: string;
+  isCustom?: boolean;
 }
 
 export const predefinedTrucks: TruckProfile[] = [
@@ -73,9 +75,19 @@ export const predefinedTrucks: TruckProfile[] = [
 
 export type AppView = 'select' | 'map' | 'navigate';
 
+export type RoutingMode = 'demo' | 'here';
+
 export interface LatLng {
   lat: number;
   lng: number;
+}
+
+export interface OriginOption {
+  id: string;
+  name: string;
+  region: string;
+  coords: LatLng;
+  isCurrentGps?: boolean;
 }
 
 export interface DestinationOption {
@@ -112,12 +124,22 @@ export interface ManeuverStep {
   distanceKm: number;
   direction: 'left' | 'right' | 'straight' | 'merge';
   exitLabel: string;
+  polylineOffset?: number;
+}
+
+export interface HereNoticeItem {
+  code: string;
+  title: string;
+  severity: 'critical' | 'warning' | 'info';
 }
 
 export interface RouteResult {
   safe: boolean;
+  provider: 'demo' | 'here-v8';
   alertMessage?: string;
   alternateSuggestion?: string;
+  apiError?: string;
+  hereNotices?: HereNoticeItem[];
   destination: DestinationOption;
   originName: string;
   distanceKm: number;
@@ -131,7 +153,13 @@ export interface RouteResult {
   highwaySummary: string;
 }
 
-export type IncidentType = 'reten' | 'accidente' | 'cierre' | 'puente_bajo';
+export type IncidentType =
+  | 'puente_bajo'
+  | 'calle_estrecha'
+  | 'bloqueo'
+  | 'paradero_seguro'
+  | 'reten'
+  | 'accidente';
 
 export interface IncidentReport {
   id: string;
@@ -140,4 +168,17 @@ export interface IncidentReport {
   comment: string;
   coords: LatLng;
   timestamp: string;
+  reportedBy?: string;
+}
+
+export interface AuthorizedRoute {
+  id: string;
+  code: string;
+  title: string;
+  originId: string;
+  destinationId: string;
+  assignedTruckId: string;
+  assignedDriver: string;
+  notes: string;
+  status: 'Activa' | 'Completada' | 'En Revisión';
 }

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#11131A"/>
+  <rect x="36" y="36" width="440" height="440" rx="76" fill="#1A1F2C" stroke="#1EA463" stroke-width="14"/>
+  <!-- Highway route path -->
+  <path d="M168 378 L216 146 H296 L344 378 Z" fill="#121620"/>
+  <path d="M256 164 V212 M256 244 V292 M256 324 V366" stroke="#F97316" stroke-width="16" stroke-linecap="round"/>
+  <!-- Shield / navigation chevron -->
+  <path d="M256 98 L338 250 L256 218 L174 250 Z" fill="#22C55E"/>
+  <!-- Stylized cab bar -->
+  <rect x="136" y="376" width="240" height="24" rx="12" fill="#22C55E"/>
+</svg>

@@ -1,15 +1,52 @@
 import {
   DestinationOption,
   LatLng,
+  OriginOption,
   RouteResult,
+  RoutingMode,
   TruckProfile,
 } from '../types';
+import {
+  fetchHereTruckRoute,
+  HERE_API_KEY,
+  isHereApiConfigured,
+} from '../services/hereApi';
+
+export { HERE_API_KEY, isHereApiConfigured as hasHereApiKey };
 
 // Posición por defecto en el Valle de México (Caseta Tepotzotlán / Autopista México-Querétaro)
 export const DEFAULT_ORIGIN: LatLng = {
   lat: 19.7136,
   lng: -99.2225,
 };
+
+export const MEXICAN_ORIGINS: OriginOption[] = [
+  {
+    id: 'tepotzotlan',
+    name: 'Tepotzotlán (Caseta 57D)',
+    region: 'Estado de México',
+    coords: { lat: 19.7136, lng: -99.2225 },
+  },
+  {
+    id: 'tlalnepantla',
+    name: 'Tlalnepantla (Zona Industrial)',
+    region: 'Estado de México',
+    coords: { lat: 19.5409, lng: -99.1954 },
+  },
+  {
+    id: 'cuautitlan',
+    name: 'Cuautitlán Izcalli (CEDIS Norte)',
+    region: 'Estado de México',
+    coords: { lat: 19.6552, lng: -99.2104 },
+  },
+  {
+    id: 'gps-actual',
+    name: 'Mi ubicación GPS actual',
+    region: 'Geolocalización en cabina',
+    coords: DEFAULT_ORIGIN,
+    isCurrentGps: true,
+  },
+];
 
 export const MEXICAN_DESTINATIONS: DestinationOption[] = [
   {
@@ -23,14 +60,14 @@ export const MEXICAN_DESTINATIONS: DestinationOption[] = [
     description: 'Corredor logístico federal vía Tepotzotlán y Autopista 57D.',
   },
   {
-    id: 'tlalnepantla-industrial',
-    name: 'Parque Industrial Tlalnepantla',
-    region: 'Estado de México',
-    highwayCode: 'Circuito Exterior Mexiquense · Red A',
-    coords: { lat: 19.5409, lng: -99.1954 },
+    id: 'puebla-vw',
+    name: 'Corredor Industrial Puebla (FINSA)',
+    region: 'Puebla, Pue.',
+    highwayCode: 'Arco Norte + MEX-150D · Red ET',
+    coords: { lat: 19.1246, lng: -98.2581 },
     requiresUrbanCDMX: false,
-    roadClassification: 'A',
-    description: 'Acceso periférico evitando carriles centrales de Periférico y puentes bajos.',
+    roadClassification: 'ET',
+    description: 'Desvío por Arco Norte evitando cruce urbano de la Ciudad de México.',
   },
   {
     id: 'cdmx-centro-urbano',
@@ -53,14 +90,14 @@ export const MEXICAN_DESTINATIONS: DestinationOption[] = [
     description: 'Libramiento Bicentenario evitando pendientes críticas de la carretera libre.',
   },
   {
-    id: 'puebla-vw',
-    name: 'Corredor Industrial Puebla (FINSA)',
-    region: 'Puebla, Pue.',
-    highwayCode: 'Arco Norte + MEX-150D · Red ET',
-    coords: { lat: 19.1246, lng: -98.2581 },
+    id: 'tlalnepantla-industrial',
+    name: 'Parque Industrial Tlalnepantla',
+    region: 'Estado de México',
+    highwayCode: 'Circuito Exterior Mexiquense · Red A',
+    coords: { lat: 19.5409, lng: -99.1954 },
     requiresUrbanCDMX: false,
-    roadClassification: 'ET',
-    description: 'Desvío por Arco Norte evitando cruce urbano de la Ciudad de México.',
+    roadClassification: 'A',
+    description: 'Acceso periférico evitando carriles centrales de Periférico y puentes bajos.',
   },
   {
     id: 'vallejo-urbana',
@@ -75,19 +112,13 @@ export const MEXICAN_DESTINATIONS: DestinationOption[] = [
 ];
 
 /**
- * TODO: Reemplazar simulatedRouting con HERE Routing API v8 usando truckProfile params:
- * https://router.hereapi.com/v8/routes?transportMode=truck
- *   &truck[height]=${Math.round(truckProfile.height * 100)}
- *   &truck[width]=${Math.round(truckProfile.width * 100)}
- *   &truck[length]=${Math.round(truckProfile.length * 100)}
- *   &truck[grossWeight]=${Math.round(truckProfile.weight * 1000)}
- *   &truck[axleCount]=${truckProfile.axles}
- *   &return=polyline,summary,actions,instructions,tolls
+ * Ruteo de demostración (respaldo cuando VITE_HERE_API_KEY no está configurada o el usuario elige Modo Demo)
  */
 export function simulatedRouting(
   origin: LatLng,
   destination: DestinationOption,
-  truckProfile: TruckProfile
+  truckProfile: TruckProfile,
+  originName = 'Tepotzotlán'
 ): RouteResult {
   const isFullConfiguration =
     truckProfile.id === 'trailer-full-9' ||
@@ -98,16 +129,16 @@ export function simulatedRouting(
 
   const originPoint: [number, number] = [origin.lat, origin.lng];
 
-  // Validación crítica NOM-012-SCT-2-2017 para Tráiler Full (doble remolque) en zona urbana CDMX
   if (isFullConfiguration && destination.requiresUrbanCDMX) {
     return {
       safe: false,
+      provider: 'demo',
       alertMessage:
         'RUTA NO SEGURA PARA FULL: Requiere permiso federal y ruta alterna obligatoria',
       alternateSuggestion:
         'Desvíe por Circuito Exterior Mexiquense o Arco Norte (Red ET) y realice transbordo en patio periférico de Tepotzotlán o Cuautitlán.',
       destination,
-      originName: 'Tepotzotlán / Posición actual',
+      originName,
       distanceKm: 42,
       durationMinutes: 118,
       tollsCount: 2,
@@ -159,28 +190,29 @@ export function simulatedRouting(
     };
   }
 
-  // Factor de ajuste por peso/ejes (camiones pesados circulan más lento en pendientes y pagan mayor tarifa de caseta)
   const axleMultiplier = Math.max(1, truckProfile.axles / 5);
   const weightSlowdown = truckProfile.weight > 40 ? 1.16 : truckProfile.weight > 25 ? 1.08 : 1.0;
 
-  // Rutas seguras simuladas con coordenadas GPS reales del Valle de México / Corredores Federales
   if (destination.id === 'cedis-queretaro') {
+    const startsInTlalne = origin.lat < 19.6;
     return {
       safe: true,
+      provider: 'demo',
       destination,
-      originName: 'Tepotzotlán',
-      distanceKm: 198,
-      durationMinutes: Math.round(165 * weightSlowdown),
+      originName,
+      distanceKm: startsInTlalne ? 216 : 198,
+      durationMinutes: Math.round((startsInTlalne ? 182 : 165) * weightSlowdown),
       tollsCount: 6,
       estimatedTollsMXN: Math.round(850 * axleMultiplier),
       polyline: [
         originPoint,
-        [19.7425, -99.2391], // Salida Tepotzotlán norte
-        [19.8392, -99.3145], // Huehuetoca / Arco Norte enlace
-        [19.9742, -99.4821], // Tepeji del Río (MEX-57D)
-        [20.1635, -99.6982], // Jilotepec / Libramiento
-        [20.3694, -99.9854], // San Juan del Río
-        [20.5112, -100.2156], // Pedro Escobedo
+        ...(startsInTlalne ? ([[19.6215, -99.1984], [19.7136, -99.2225]] as [number, number][]) : []),
+        [19.7425, -99.2391],
+        [19.8392, -99.3145],
+        [19.9742, -99.4821],
+        [20.1635, -99.6982],
+        [20.3694, -99.9854],
+        [20.5112, -100.2156],
         [destination.coords.lat, destination.coords.lng],
       ],
       avoidedRestrictions: [
@@ -245,21 +277,87 @@ export function simulatedRouting(
     };
   }
 
+  if (destination.id === 'puebla-vw') {
+    return {
+      safe: true,
+      provider: 'demo',
+      destination,
+      originName,
+      distanceKm: 174,
+      durationMinutes: Math.round(152 * weightSlowdown),
+      tollsCount: 4,
+      estimatedTollsMXN: Math.round(790 * axleMultiplier),
+      polyline: [
+        originPoint,
+        [19.6421, -99.1385],
+        [19.7924, -99.0452],
+        [19.8651, -98.8142],
+        [19.6312, -98.5415],
+        [19.3284, -98.3951],
+        [destination.coords.lat, destination.coords.lng],
+      ],
+      avoidedRestrictions: [
+        {
+          id: 'puente-zaragoza',
+          title: 'Cruce urbano CDMX y Calzada Ignacio Zaragoza evitados',
+          location: 'Desvío por Circuito Exterior y Arco Norte (Red ET)',
+          limitLabel: 'Restricción carga pesada y puentes 4.1m',
+          coords: { lat: 19.3925, lng: -99.0481 },
+          severity: 'warning',
+        },
+      ],
+      tollPoints: [
+        {
+          id: 'caseta-cem-oriente',
+          name: 'Caseta Circuito Exterior Mexiquense',
+          coords: { lat: 19.6421, lng: -99.1385 },
+          estimatedCostMXN: Math.round(210 * axleMultiplier),
+        },
+        {
+          id: 'caseta-arco-norte',
+          name: 'Caseta Arco Norte Tula/Pachuca',
+          coords: { lat: 19.8651, lng: -98.8142 },
+          estimatedCostMXN: Math.round(580 * axleMultiplier),
+        },
+      ],
+      maneuvers: [
+        {
+          id: 'pue-1',
+          instruction: 'Tome Circuito Exterior hacia enlace Arco Norte',
+          subInstruction: 'En 3.2 km: Evita zona metropolitana CDMX y puentes bajos',
+          distanceKm: 3.2,
+          direction: 'right',
+          exitLabel: 'CEM · Arco Norte',
+        },
+        {
+          id: 'pue-2',
+          instruction: 'Incorpórese a Autopista 150D México-Puebla',
+          subInstruction: 'En 22 km: Salida Parque Industrial FINSA',
+          distanceKm: 22.0,
+          direction: 'merge',
+          exitLabel: 'MEX-150D Sur',
+        },
+      ],
+      highwaySummary: 'Circuito Exterior + Arco Norte + MEX-150D',
+    };
+  }
+
   if (destination.id === 'toluca-2000') {
     return {
       safe: true,
+      provider: 'demo',
       destination,
-      originName: 'Tepotzotlán',
+      originName,
       distanceKm: 86,
       durationMinutes: Math.round(88 * weightSlowdown),
       tollsCount: 3,
       estimatedTollsMXN: Math.round(540 * axleMultiplier),
       polyline: [
         originPoint,
-        [19.6542, -99.2614],
-        [19.5812, -99.3541], // Chamapa-Lechería / Libramiento
-        [19.4765, -99.4425], // Autopista Toluca-Naucalpan
-        [19.3945, -99.5122], // Xonacatlán Libramiento
+        [19.6242, -99.2614],
+        [19.5812, -99.3541],
+        [19.4765, -99.4425],
+        [19.3945, -99.5122],
         [destination.coords.lat, destination.coords.lng],
       ],
       avoidedRestrictions: [
@@ -302,92 +400,32 @@ export function simulatedRouting(
     };
   }
 
-  if (destination.id === 'puebla-vw') {
-    return {
-      safe: true,
-      destination,
-      originName: 'Tepotzotlán',
-      distanceKm: 174,
-      durationMinutes: Math.round(152 * weightSlowdown),
-      tollsCount: 4,
-      estimatedTollsMXN: Math.round(790 * axleMultiplier),
-      polyline: [
-        originPoint,
-        [19.7924, -99.1852], // Enlace Circuito Exterior / Arco Norte
-        [19.8651, -98.9142], // Sahagún / Arco Norte
-        [19.6312, -98.5415], // Calpulalpan
-        [19.3284, -98.3951], // San Martín Texmelucan (MEX-150D)
-        [destination.coords.lat, destination.coords.lng],
-      ],
-      avoidedRestrictions: [
-        {
-          id: 'puente-zaragoza',
-          title: 'Cruce urbano CDMX y Calzada Ignacio Zaragoza evitados',
-          location: 'Desvío por Arco Norte (Red ET)',
-          limitLabel: 'Restricción carga pesada y puentes 4.1m',
-          coords: { lat: 19.3925, lng: -99.0481 },
-          severity: 'warning',
-        },
-      ],
-      tollPoints: [
-        {
-          id: 'caseta-arco-norte',
-          name: 'Caseta Arco Norte Tula/Pachuca',
-          coords: { lat: 19.8651, lng: -98.9142 },
-          estimatedCostMXN: Math.round(480 * axleMultiplier),
-        },
-      ],
-      maneuvers: [
-        {
-          id: 'pue-1',
-          instruction: 'Tome enlace hacia Arco Norte dirección Puebla',
-          subInstruction: 'En 3.2 km: Evita zona metropolitana CDMX',
-          distanceKm: 3.2,
-          direction: 'right',
-          exitLabel: 'Arco Norte · Puebla',
-        },
-        {
-          id: 'pue-2',
-          instruction: 'Incorpórese a Autopista 150D México-Puebla',
-          subInstruction: 'En 22 km: Salida Parque Industrial FINSA',
-          distanceKm: 22.0,
-          direction: 'merge',
-          exitLabel: 'MEX-150D Sur',
-        },
-      ],
-      highwaySummary: 'Arco Norte + Autopista 150D (Red ET)',
-    };
-  }
-
-  // Ruta por defecto / Tlalnepantla o CDMX con camión permitido (Rabón / Torton / Sencillo)
-  const avoidsCircuitoInterior = true;
   return {
     safe: true,
+    provider: 'demo',
     destination,
-    originName: 'Tepotzotlán',
+    originName,
     distanceKm: destination.requiresUrbanCDMX ? 46 : 31,
     durationMinutes: Math.round((destination.requiresUrbanCDMX ? 78 : 49) * weightSlowdown),
     tollsCount: 2,
     estimatedTollsMXN: Math.round(295 * axleMultiplier),
     polyline: [
       originPoint,
-      [19.6712, -99.2124], // Cuautitlán Izcalli lateral
-      [19.6145, -99.1682], // Circuito Exterior Mexiquense (desvío seguro)
-      [19.5698, -99.1615], // Tultitlán / Gustavo Baz seguro
+      [19.6712, -99.2124],
+      [19.6145, -99.1682],
+      [19.5698, -99.1615],
       [destination.coords.lat, destination.coords.lng],
     ],
-    avoidedRestrictions: avoidsCircuitoInterior
-      ? [
-          {
-            id: 'circuito-interior-low',
-            title: 'Puente bajo evitado en Circuito Interior (Carriles Centrales)',
-            location: 'Desvío por lateral y Circuito Exterior',
-            limitLabel: `Gálibo máx. 3.85m (Tu unidad: ${truckProfile.height.toFixed(2)}m)`,
-            coords: { lat: 19.5415, lng: -99.2085 },
-            severity: 'warning',
-          },
-        ]
-      : [],
+    avoidedRestrictions: [
+      {
+        id: 'circuito-interior-low',
+        title: 'Puente bajo evitado en Circuito Interior (Carriles Centrales)',
+        location: 'Desvío por lateral y Circuito Exterior',
+        limitLabel: `Gálibo máx. 3.85m (Tu unidad: ${truckProfile.height.toFixed(2)}m)`,
+        coords: { lat: 19.5415, lng: -99.2085 },
+        severity: 'warning',
+      },
+    ],
     tollPoints: [
       {
         id: 'caseta-cem',
@@ -419,7 +457,37 @@ export function simulatedRouting(
 }
 
 /**
- * Síntesis de voz nativa en español (Paso 4)
+ * Motor principal de ruteo pesado:
+ * - Si mode === 'here' y VITE_HERE_API_KEY está configurada, llama en vivo a HERE Routing API v8.
+ * - Si falta la variable o falla la red, devuelve un respaldo seguro con el aviso correspondiente.
+ */
+export async function computeTruckRoute(
+  origin: LatLng,
+  destination: DestinationOption,
+  truckProfile: TruckProfile,
+  mode: RoutingMode,
+  originName = 'Tepotzotlán'
+): Promise<RouteResult> {
+  if (mode === 'here' && isHereApiConfigured) {
+    try {
+      return await fetchHereTruckRoute(origin, destination, truckProfile, originName);
+    } catch (error) {
+      const fallback = simulatedRouting(origin, destination, truckProfile, originName);
+      return {
+        ...fallback,
+        apiError:
+          error instanceof Error
+            ? error.message
+            : 'No se pudo conectar con HERE Routing API v8. Mostrando respaldo local.',
+      };
+    }
+  }
+
+  return simulatedRouting(origin, destination, truckProfile, originName);
+}
+
+/**
+ * Síntesis de voz nativa en español
  */
 export function speakSpanish(message: string, enabled = true): void {
   if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -442,7 +510,7 @@ export function speakSpanish(message: string, enabled = true): void {
 
     window.speechSynthesis.speak(utterance);
   } catch {
-    // Ignorar errores si el navegador bloquea la reproducción automática sin gesto previo
+    // Ignorar errores si el navegador bloquea la reproducción sin gesto previo
   }
 }
 

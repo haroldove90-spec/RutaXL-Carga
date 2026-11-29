@@ -1,10 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
+  CircleDot,
+  ClipboardList,
+  Info,
+  Loader2,
   MapPin,
   Navigation,
+  Plus,
   Search,
   ShieldAlert,
   Truck,
@@ -13,26 +20,43 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AuthorizedRoute,
   DestinationOption,
   IncidentReport,
   LatLng,
+  OriginOption,
   RouteResult,
+  RoutingMode,
   TruckProfile,
 } from '../types';
-import { formatDuration, MEXICAN_DESTINATIONS } from '../utils/routing';
+import {
+  formatDuration,
+  hasHereApiKey,
+  MEXICAN_DESTINATIONS,
+  MEXICAN_ORIGINS,
+} from '../utils/routing';
+import { HerePlaceSuggestion, searchHerePlaces } from '../services/hereApi';
 import { LeafletMap } from './LeafletMap';
 
 interface MapViewProps {
   truck: TruckProfile;
   origin: LatLng;
+  selectedOrigin: OriginOption;
   gpsSource: 'gps' | 'simulated';
   selectedDestination: DestinationOption;
   route: RouteResult;
+  routingMode: RoutingMode;
+  isCalculatingRoute: boolean;
   incidents: IncidentReport[];
+  authorizedRoutes: AuthorizedRoute[];
   voiceEnabled: boolean;
+  onChangeRoutingMode: (mode: RoutingMode) => void;
+  onSelectOrigin: (orig: OriginOption) => void;
+  onSelectDestination: (dest: DestinationOption) => void;
+  onLaunchAuthorizedRoute: (authRoute: AuthorizedRoute) => void;
+  onAuthorizeCurrentRoute: (driverName: string) => void;
   onToggleVoice: () => void;
   onReplayVoice: () => void;
-  onSelectDestination: (dest: DestinationOption) => void;
   onBackToUnit: () => void;
   onStartNavigation: () => void;
   onRecenterGps: () => void;
@@ -41,23 +65,85 @@ interface MapViewProps {
 export const MapView: React.FC<MapViewProps> = ({
   truck,
   origin,
+  selectedOrigin,
   gpsSource,
   selectedDestination,
   route,
+  routingMode,
+  isCalculatingRoute,
   incidents,
+  authorizedRoutes,
   voiceEnabled,
+  onChangeRoutingMode,
+  onSelectOrigin,
+  onSelectDestination,
+  onLaunchAuthorizedRoute,
+  onAuthorizeCurrentRoute,
   onToggleVoice,
   onReplayVoice,
-  onSelectDestination,
   onBackToUnit,
   onStartNavigation,
   onRecenterGps,
 }) => {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [originQuery, setOriginQuery] = useState('');
+  const [destinationQuery, setDestinationQuery] = useState('');
+  const [activeField, setActiveField] = useState<'origin' | 'destination' | null>(null);
+
+  // Resultados en vivo de HERE Autosuggest / Geocoding API v1
+  const [hereResults, setHereResults] = useState<HerePlaceSuggestion[]>([]);
+  const [isSearchingHere, setIsSearchingHere] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  const [showFleetDrawer, setShowFleetDrawer] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'routes' | 'reports'>('routes');
+  const [driverInput, setDriverInput] = useState('');
+  const [showHereConfigModal, setShowHereConfigModal] = useState(false);
+  const [showManeuversPreview, setShowManeuversPreview] = useState(false);
+
+  const activeQuery = activeField === 'origin' ? originQuery : destinationQuery;
+
+  // Búsqueda real con HERE Autosuggest / Geocoding API v1 (con debounce de 320ms)
+  useEffect(() => {
+    if (!activeField || !hasHereApiKey || activeQuery.trim().length < 2) {
+      setHereResults([]);
+      setIsSearchingHere(false);
+      setSearchError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setIsSearchingHere(true);
+      setSearchError(null);
+      try {
+        const suggestions = await searchHerePlaces(activeQuery, origin, controller.signal);
+        setHereResults(suggestions);
+      } catch (err) {
+        if ((err as Error).name !== 'AbortError') {
+          setSearchError('No se pudo consultar HERE Autosuggest. Verifica VITE_HERE_API_KEY.');
+          setHereResults([]);
+        }
+      } finally {
+        setIsSearchingHere(false);
+      }
+    }, 320);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeField, activeQuery, origin.lat, origin.lng]);
+
+  const filteredOrigins = useMemo(() => {
+    const q = originQuery.trim().toLowerCase();
+    if (!q) return MEXICAN_ORIGINS;
+    return MEXICAN_ORIGINS.filter(
+      (o) => o.name.toLowerCase().includes(q) || o.region.toLowerCase().includes(q)
+    );
+  }, [originQuery]);
 
   const filteredDestinations = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = destinationQuery.trim().toLowerCase();
     if (!q) return MEXICAN_DESTINATIONS;
     return MEXICAN_DESTINATIONS.filter(
       (d) =>
@@ -65,134 +151,367 @@ export const MapView: React.FC<MapViewProps> = ({
         d.region.toLowerCase().includes(q) ||
         d.highwayCode.toLowerCase().includes(q)
     );
-  }, [searchQuery]);
+  }, [destinationQuery]);
+
+  const handlePickOrigin = (orig: OriginOption) => {
+    onSelectOrigin(orig);
+    setOriginQuery('');
+    setHereResults([]);
+    setActiveField(null);
+  };
 
   const handlePickDestination = (dest: DestinationOption) => {
     onSelectDestination(dest);
-    setSearchQuery('');
-    setIsSearchOpen(false);
+    setDestinationQuery('');
+    setHereResults([]);
+    setActiveField(null);
   };
 
-  const handleUseSafeAlternate = () => {
-    const safeEtDest = MEXICAN_DESTINATIONS[0]; // CEDIS Querétaro (Autopista 57D · Red ET)
-    onSelectDestination(safeEtDest);
+  const handlePickHerePlace = (place: HerePlaceSuggestion) => {
+    if (activeField === 'origin') {
+      handlePickOrigin({
+        id: place.id,
+        name: place.title,
+        region: place.subtitle,
+        coords: place.coords,
+      });
+    } else {
+      handlePickDestination({
+        id: place.id,
+        name: place.title,
+        region: place.subtitle,
+        highwayCode: place.isUrbanCDMX ? 'Zona Urbana CDMX · HERE' : 'Red Carretera México · HERE',
+        coords: place.coords,
+        requiresUrbanCDMX: place.isUrbanCDMX,
+        roadClassification: place.isUrbanCDMX ? 'URBANA' : 'ET',
+        description: place.addressLabel,
+      });
+    }
+  };
+
+  const handleModeClick = (nextMode: RoutingMode) => {
+    onChangeRoutingMode(nextMode);
+    if (nextMode === 'here' && !hasHereApiKey) {
+      setShowHereConfigModal(true);
+    }
+  };
+
+  const handleSaveAuthRoute = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = driverInput.trim() || 'Operador asignado';
+    onAuthorizeCurrentRoute(cleaned);
+    setDriverInput('');
   };
 
   return (
     <div className="relative h-[100dvh] w-full bg-[#11131A] overflow-hidden flex flex-col">
-      {/* Barra superior flotante de búsqueda de destino y regreso a unidad */}
+      {/* Barra superior flotante: Origen / Destino con HERE Autosuggest + Modo Demo/HERE */}
       <header className="absolute top-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none">
         <div className="max-w-xl lg:max-w-md pointer-events-auto space-y-2">
-          <div className="bg-[#181C27]/95 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2 shadow-2xl flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onBackToUnit}
-              aria-label="Cambiar unidad"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[#222837] hover:bg-[#2C3346] text-slate-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
+          <div className="bg-[#181C27]/95 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2.5 shadow-2xl space-y-2">
+            {/* Fila de controles */}
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={onBackToUnit}
+                aria-label="Cambiar unidad"
+                className="min-w-[42px] min-h-[42px] rounded-xl bg-[#222837] hover:bg-[#2C3346] text-slate-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
 
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={isSearchOpen ? searchQuery : selectedDestination.name}
-                onFocus={() => setIsSearchOpen(true)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setIsSearchOpen(true);
-                }}
-                placeholder="Buscar destino logístico en México..."
-                aria-label="Buscar destino"
-                className="w-full h-11 pl-9 pr-8 rounded-xl bg-[#11141C] border border-slate-700/80 text-sm font-medium text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 truncate"
-              />
-              {isSearchOpen && (
+              {/* Selector interactivo Modo Demo / HERE API v8 */}
+              <div className="flex items-center p-1 rounded-xl bg-[#11141C] border border-slate-800 flex-1 min-w-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setIsSearchOpen(false);
-                  }}
-                  aria-label="Cerrar buscador"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                  onClick={() => handleModeClick('here')}
+                  className={`flex-1 min-h-[34px] px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    routingMode === 'here'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
                 >
-                  <X className="w-4 h-4" />
+                  HERE API v8
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handleModeClick('demo')}
+                  className={`flex-1 min-h-[34px] px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    routingMode === 'demo'
+                      ? 'bg-[#1EA463] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Modo Demo
+                </button>
+              </div>
+
+              {/* Botón discreto de configuración HERE */}
+              <button
+                type="button"
+                onClick={() => setShowHereConfigModal(true)}
+                aria-label="Instrucciones de configuración HERE API"
+                title="Configuración HERE API Key"
+                className={`min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                  hasHereApiKey
+                    ? 'bg-sky-500/15 text-sky-400 border border-sky-500/35 hover:bg-sky-500/25'
+                    : 'bg-[#222837] text-amber-300 hover:bg-[#2C3346]'
+                }`}
+              >
+                <Info className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowFleetDrawer(true)}
+                aria-label="Flotilla y reportes comunitarios"
+                className="min-w-[42px] min-h-[42px] rounded-xl bg-[#222837] hover:bg-[#2C3346] text-slate-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              >
+                <ClipboardList className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceEnabled) {
+                    onReplayVoice();
+                  } else {
+                    onToggleVoice();
+                  }
+                }}
+                aria-label={voiceEnabled ? 'Repetir alerta de voz' : 'Activar guía de voz'}
+                className={`min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                  voiceEnabled
+                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-500/25'
+                    : 'bg-[#222837] text-slate-400 hover:text-white'
+                }`}
+              >
+                {voiceEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (voiceEnabled) {
-                  onReplayVoice();
-                } else {
-                  onToggleVoice();
-                }
-              }}
-              onDoubleClick={onToggleVoice}
-              title={voiceEnabled ? 'Repetir alerta de voz' : 'Activar guía de voz'}
-              aria-label={voiceEnabled ? 'Repetir alerta de voz' : 'Activar guía de voz'}
-              className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                voiceEnabled
-                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 hover:bg-emerald-500/25'
-                  : 'bg-[#222837] text-slate-400 hover:text-white'
-              }`}
-            >
-              {voiceEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-            </button>
+            {/* Buscador real de Origen (HERE Autosuggest + accesos rápidos) */}
+            <div className="space-y-1.5">
+              <div className="relative">
+                <CircleDot className="w-4 h-4 text-sky-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={activeField === 'origin' ? originQuery : selectedOrigin.name}
+                  onFocus={() => {
+                    setActiveField('origin');
+                    setOriginQuery('');
+                  }}
+                  onChange={(e) => {
+                    setOriginQuery(e.target.value);
+                    setActiveField('origin');
+                  }}
+                  placeholder="Origen: ciudad, parque industrial o dirección en México..."
+                  aria-label="Buscar origen"
+                  className="w-full h-10 pl-9 pr-8 rounded-xl bg-[#11141C] border border-slate-800 text-sm font-medium text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500 truncate"
+                />
+                {activeField === 'origin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOriginQuery('');
+                      setActiveField(null);
+                    }}
+                    aria-label="Cerrar búsqueda de origen"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {/* Buscador real de Destino (HERE Autosuggest + accesos rápidos) */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={activeField === 'destination' ? destinationQuery : selectedDestination.name}
+                  onFocus={() => {
+                    setActiveField('destination');
+                    setDestinationQuery('');
+                  }}
+                  onChange={(e) => {
+                    setDestinationQuery(e.target.value);
+                    setActiveField('destination');
+                  }}
+                  placeholder="Destino: CEDIS, parque industrial o dirección en México..."
+                  aria-label="Buscar destino"
+                  className="w-full h-11 pl-9 pr-8 rounded-xl bg-[#11141C] border border-slate-700/80 text-sm font-medium text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 truncate"
+                />
+                {activeField === 'destination' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDestinationQuery('');
+                      setActiveField(null);
+                    }}
+                    aria-label="Cerrar búsqueda de destino"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Nota discreta si falta VITE_HERE_API_KEY */}
+            {!hasHereApiKey && (
+              <div className="flex items-center justify-between gap-2 px-1 pt-0.5 text-[11px] text-slate-400">
+                <span className="truncate">
+                  Configura <span className="font-mono text-slate-200">VITE_HERE_API_KEY</span> para búsquedas y rutas HERE reales.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowHereConfigModal(true)}
+                  className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Cómo activar
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Lista desplegable de destinos simulados */}
-          {isSearchOpen && (
-            <div className="bg-[#181C27]/98 backdrop-blur-md border border-slate-700/90 rounded-2xl shadow-2xl overflow-hidden max-h-[52vh] overflow-y-auto">
+          {/* Lista desplegable unificada: Resultados HERE Autosuggest en vivo + Corredores frecuentes */}
+          {activeField && (
+            <div className="bg-[#181C27]/98 backdrop-blur-md border border-slate-700/90 rounded-2xl shadow-2xl overflow-hidden max-h-[50vh] overflow-y-auto">
               <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                <span>Destinos frecuentes · Valle de México y Bajío</span>
-                <span className="font-mono">{gpsSource === 'gps' ? 'GPS Real' : 'Valle de México'}</span>
+                <span>
+                  {activeField === 'origin' ? 'Seleccionar origen en México' : 'Seleccionar destino en México'}
+                </span>
+                <span className="font-mono">
+                  {hasHereApiKey ? 'HERE Autosuggest MX' : gpsSource === 'gps' ? 'GPS Activo' : 'Demo MX'}
+                </span>
               </div>
-              <ul className="divide-y divide-slate-800/80">
-                {filteredDestinations.map((dest) => {
-                  const isActive = dest.id === selectedDestination.id;
-                  return (
-                    <li key={dest.id}>
-                      <button
-                        type="button"
-                        onClick={() => handlePickDestination(dest)}
-                        className={`w-full text-left px-3.5 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer min-h-[56px] ${
-                          isActive ? 'bg-emerald-500/12' : 'hover:bg-[#212736]'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <MapPin
-                              className={`w-4 h-4 shrink-0 ${
-                                dest.requiresUrbanCDMX ? 'text-orange-400' : 'text-emerald-400'
-                              }`}
-                            />
-                            <span className="text-sm font-semibold text-white truncate">
-                              {dest.name}
-                            </span>
+
+              {isSearchingHere && (
+                <div className="px-4 py-3.5 flex items-center gap-2.5 text-xs text-sky-300 border-b border-slate-800/80">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Buscando direcciones y parques industriales en HERE México...</span>
+                </div>
+              )}
+
+              {searchError && (
+                <div className="px-4 py-2.5 text-xs text-amber-300 bg-amber-500/10 border-b border-amber-500/20">
+                  {searchError}
+                </div>
+              )}
+
+              {/* Resultados reales de HERE Autosuggest / Geocoding */}
+              {hereResults.length > 0 && (
+                <div>
+                  <div className="px-3.5 py-1.5 text-[11px] font-semibold text-sky-400 bg-[#121621] border-b border-slate-800/80">
+                    Resultados reales en México (HERE Geocoding)
+                  </div>
+                  <ul className="divide-y divide-slate-800/80">
+                    {hereResults.map((place) => (
+                      <li key={place.id}>
+                        <button
+                          type="button"
+                          onClick={() => handlePickHerePlace(place)}
+                          className="w-full text-left px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-[#212736] transition-colors cursor-pointer min-h-[56px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <MapPin
+                                className={`w-4 h-4 shrink-0 ${
+                                  place.isUrbanCDMX ? 'text-orange-400' : 'text-sky-400'
+                                }`}
+                              />
+                              <span className="text-sm font-semibold text-white truncate">
+                                {place.title}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-400 mt-0.5 pl-6 truncate">
+                              {place.addressLabel}
+                            </p>
                           </div>
-                          <p className="text-xs text-slate-400 mt-0.5 pl-6 truncate">
-                            {dest.region} · {dest.highwayCode}
-                          </p>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-                      </button>
-                    </li>
-                  );
-                })}
-                {filteredDestinations.length === 0 && (
-                  <li className="px-4 py-5 text-sm text-slate-400 text-center">
-                    No se encontraron destinos con "{searchQuery}".
-                  </li>
-                )}
-              </ul>
+                          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Corredores y patios frecuentes */}
+              <div>
+                <div className="px-3.5 py-1.5 text-[11px] font-semibold text-slate-400 bg-[#121621] border-b border-slate-800/80">
+                  {activeField === 'origin' ? 'Puntos de partida frecuentes' : 'Corredores logísticos frecuentes'}
+                </div>
+                <ul className="divide-y divide-slate-800/80">
+                  {activeField === 'origin'
+                    ? filteredOrigins.map((orig) => (
+                        <li key={orig.id}>
+                          <button
+                            type="button"
+                            onClick={() => handlePickOrigin(orig)}
+                            className={`w-full text-left px-3.5 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer min-h-[52px] ${
+                              orig.id === selectedOrigin.id ? 'bg-sky-500/15' : 'hover:bg-[#212736]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-white truncate">{orig.name}</p>
+                              <p className="text-xs text-slate-400 truncate">{orig.region}</p>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                          </button>
+                        </li>
+                      ))
+                    : filteredDestinations.map((dest) => {
+                        const isActive = dest.id === selectedDestination.id;
+                        return (
+                          <li key={dest.id}>
+                            <button
+                              type="button"
+                              onClick={() => handlePickDestination(dest)}
+                              className={`w-full text-left px-3.5 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer min-h-[56px] ${
+                                isActive ? 'bg-emerald-500/12' : 'hover:bg-[#212736]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <MapPin
+                                    className={`w-4 h-4 shrink-0 ${
+                                      dest.requiresUrbanCDMX ? 'text-orange-400' : 'text-emerald-400'
+                                    }`}
+                                  />
+                                  <span className="text-sm font-semibold text-white truncate">
+                                    {dest.name}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-400 mt-0.5 pl-6 truncate">
+                                  {dest.region} · {dest.highwayCode}
+                                </p>
+                              </div>
+                              <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                </ul>
+              </div>
             </div>
           )}
 
-          {/* Alerta crítica si la ruta no es segura para Tráiler Full */}
+          {/* Aviso de error de API HERE si falló la solicitud */}
+          {route.apiError && (
+            <div className="bg-amber-950/90 backdrop-blur-md border border-amber-500/60 rounded-xl px-3.5 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2 shadow-xl">
+              <span className="leading-snug">{route.apiError}</span>
+              <button
+                type="button"
+                onClick={() => setShowHereConfigModal(true)}
+                className="font-semibold text-amber-300 underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Revisar
+              </button>
+            </div>
+          )}
+
+          {/* Alerta crítica si la ruta no es segura (NOM-012 Full o restricción crítica HERE) */}
           {!route.safe && route.alertMessage && (
             <div
               role="alert"
@@ -212,7 +531,7 @@ export const MapView: React.FC<MapViewProps> = ({
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={handleUseSafeAlternate}
+                      onClick={() => handlePickDestination(MEXICAN_DESTINATIONS[0])}
                       className="min-h-[40px] px-3.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer whitespace-nowrap"
                     >
                       Usar Corredor Federal ET
@@ -232,8 +551,8 @@ export const MapView: React.FC<MapViewProps> = ({
         </div>
       </header>
 
-      {/* Contenedor del mapa: ocupa ~80% de la pantalla en móvil y pantalla completa en escritorio */}
-      <div className="relative flex-1 min-h-[70vh] w-full">
+      {/* Contenedor del mapa */}
+      <div className="relative flex-1 min-h-[66vh] w-full">
         <LeafletMap
           center={origin}
           route={route}
@@ -243,14 +562,13 @@ export const MapView: React.FC<MapViewProps> = ({
         />
       </div>
 
-      {/* Panel inferior de resumen de ruta (en escritorio anclado abajo-izquierda para dejar el mapa libre) */}
+      {/* Panel inferior de resumen de ruta, avisos y maniobras */}
       <section
         aria-label="Resumen de ruta segura"
-        className="relative lg:absolute lg:bottom-5 lg:left-4 lg:w-[420px] z-[480] bg-[#181C27]/98 backdrop-blur-md border-t lg:border border-slate-700/80 lg:rounded-2xl px-4 pt-3 pb-5 shadow-2xl"
+        className="relative lg:absolute lg:bottom-5 lg:left-4 lg:w-[430px] z-[480] bg-[#181C27]/98 backdrop-blur-md border-t lg:border border-slate-700/80 lg:rounded-2xl px-4 pt-3 pb-5 shadow-2xl"
       >
         <div className="w-10 h-1 bg-slate-700 rounded-full mx-auto mb-3 lg:hidden" />
 
-        {/* Encabezado de estado y unidad */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div
@@ -260,31 +578,58 @@ export const MapView: React.FC<MapViewProps> = ({
                   : 'bg-red-500/20 text-red-400 border border-red-500/40'
               }`}
             >
-              <Truck className="w-5 h-5" />
+              {isCalculatingRoute ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <Truck className="w-5 h-5" />
+              )}
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold text-white truncate">
-                {route.safe
-                  ? `Ruta Segura · ${truck.shortName}`
-                  : `Ruta Restringida · ${truck.shortName}`}
+                {isCalculatingRoute
+                  ? 'Calculando con HERE Truck v8...'
+                  : route.safe
+                    ? `Ruta Segura · ${truck.shortName}`
+                    : `Ruta Restringida · ${truck.shortName}`}
               </h2>
               <p className="text-xs text-slate-400 truncate font-mono tabular-nums">
-                {truck.height.toFixed(2)}m alto · {truck.weight}t · {truck.axles} ejes
+                {truck.height.toFixed(2)}m · {truck.weight}t · {truck.axles} ejes ·{' '}
+                {route.provider === 'here-v8' ? 'HERE v8' : 'Demo'}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={onToggleVoice}
-            className="text-xs font-medium text-slate-400 hover:text-slate-200 underline underline-offset-4 whitespace-nowrap cursor-pointer min-h-[36px] px-1"
+            onClick={() => setShowManeuversPreview((v) => !v)}
+            className="text-xs font-semibold text-sky-400 hover:text-sky-300 flex items-center gap-1 whitespace-nowrap cursor-pointer min-h-[36px] px-1.5"
           >
-            {voiceEnabled ? 'Voz: Sí' : 'Voz: No'}
+            <span>Maniobras ({route.maneuvers.length})</span>
+            {showManeuversPreview ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5" />
+            )}
           </button>
         </div>
 
-        {/* Métricas de distancia, tiempo de camión pesado y casetas */}
-        <div className="mt-3.5 space-y-1 text-sm text-slate-200 font-mono tabular-nums">
+        {/* Vista previa desplegable de maniobras en español (lang=es-MX) */}
+        {showManeuversPreview && (
+          <div className="mt-3 max-h-36 overflow-y-auto rounded-xl bg-[#11141C] border border-slate-800 divide-y divide-slate-800/80">
+            {route.maneuvers.map((step, idx) => (
+              <div key={step.id} className="px-3 py-2 text-xs">
+                <p className="font-semibold text-slate-100 leading-snug">
+                  {idx + 1}. {step.instruction}
+                </p>
+                <p className="text-slate-400 mt-0.5 font-mono tabular-nums">
+                  {step.subInstruction}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-3 space-y-1 text-sm text-slate-200 font-mono tabular-nums">
           <div className="flex items-center justify-between">
             <span className="text-slate-400 font-sans">Distancia:</span>
             <span className="font-semibold text-white">{route.distanceKm} km</span>
@@ -298,27 +643,28 @@ export const MapView: React.FC<MapViewProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-slate-400 font-sans">Casetas:</span>
             <span className="font-semibold text-white">
-              {route.tollsCount} (estimado ${route.estimatedTollsMXN} MXN)
+              {route.tollsCount > 0
+                ? `${route.tollsCount} (estimado $${route.estimatedTollsMXN} MXN)`
+                : 'Sin casetas detectadas'}
             </span>
           </div>
         </div>
 
-        {/* Botón principal Iniciar Navegación */}
         <button
           type="button"
-          disabled={!route.safe}
+          disabled={!route.safe || isCalculatingRoute}
           onClick={onStartNavigation}
           className={`mt-4 w-full min-h-[52px] rounded-xl font-semibold text-base flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 ${
-            route.safe
+            route.safe && !isCalculatingRoute
               ? 'bg-[#1EA463] hover:bg-[#199458] active:scale-[0.985] text-white shadow-lg shadow-emerald-950/50 cursor-pointer'
               : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
           }`}
         >
           <Navigation className="w-5 h-5" />
-          <span>{route.safe ? 'Iniciar Navegación' : 'Ruta bloqueada para Full'}</span>
+          <span>{route.safe ? 'Iniciar Navegación' : 'Ruta bloqueada para unidad'}</span>
         </button>
 
-        {/* Alertas de restricciones evitadas */}
+        {/* Avisos / Restricciones evitadas o detectadas por HERE */}
         {route.avoidedRestrictions.length > 0 && (
           <div className="mt-3 pt-2.5 border-t border-slate-800 space-y-1.5">
             {route.avoidedRestrictions.slice(0, 2).map((alert) => (
@@ -333,6 +679,213 @@ export const MapView: React.FC<MapViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Modal discreto de instrucciones de configuración para HERE Technologies */}
+      {showHereConfigModal && (
+        <div
+          className="fixed inset-0 z-[760] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="here-config-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#181C27] border border-slate-700 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 id="here-config-title" className="text-base font-bold text-white">
+                Conexión HERE Technologies (v8)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowHereConfigModal(false)}
+                aria-label="Cerrar instrucciones"
+                className="w-9 h-9 rounded-lg bg-[#242A3A] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-xs sm:text-sm text-slate-300 space-y-2.5 leading-relaxed">
+              <p>
+                {hasHereApiKey
+                  ? 'Variable VITE_HERE_API_KEY detectada. Las búsquedas en México y rutas para camión usan HERE en tiempo real.'
+                  : 'Para activar direcciones reales en México y rutas HERE Routing API v8 con tu cuenta gratuita:'}
+              </p>
+
+              <ol className="space-y-1.5 text-xs text-slate-300 list-decimal pl-4">
+                <li>
+                  Crea una REST API Key en <span className="text-white font-semibold">platform.here.com</span> (plan Freemium).
+                </li>
+                <li>
+                  Define <span className="font-mono text-emerald-300">VITE_HERE_API_KEY="tu_api_key"</span> en tu archivo <span className="font-mono text-white">.env</span> local o en las variables de entorno de Vercel / AI Studio Secrets.
+                </li>
+                <li>
+                  Reinicia el servidor de desarrollo y selecciona <span className="text-sky-300 font-semibold">HERE API v8</span> arriba del mapa.
+                </li>
+              </ol>
+
+              {/* Parámetros reales de la unidad actual que se envían a router.hereapi.com/v8/routes */}
+              <div className="rounded-xl bg-[#11141C] border border-slate-800 p-3 font-mono text-[11px] text-slate-300 space-y-1">
+                <p className="text-sky-400 font-semibold">Parámetros enviados para {truck.shortName}:</p>
+                <p>transportMode=truck · lang=es-MX</p>
+                <p>
+                  truck[height]={Math.round(truck.height * 100)} cm · truck[width]=
+                  {Math.round(truck.width * 100)} cm
+                </p>
+                <p>
+                  truck[length]={Math.round(truck.length * 100)} cm · truck[grossWeight]=
+                  {Math.round(truck.weight * 1000)} kg
+                </p>
+                <p>truck[axleCount]={Math.max(2, Math.round(truck.axles))}</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowHereConfigModal(false)}
+              className="w-full min-h-[46px] rounded-xl bg-[#1EA463] hover:bg-[#199458] text-white font-semibold text-sm transition-colors cursor-pointer"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Drawer / Modal de Flotilla: Rutas Autorizadas + Reportes Comunitarios */}
+      {showFleetDrawer && (
+        <div
+          className="fixed inset-0 z-[720] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fleet-drawer-title"
+        >
+          <div className="w-full sm:max-w-lg max-h-[84vh] bg-[#181C27] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl p-5 flex flex-col shadow-2xl">
+            <div className="w-10 h-1.5 bg-slate-600 rounded-full mx-auto mb-3 sm:hidden" />
+
+            <div className="flex items-center justify-between mb-4">
+              <h2 id="fleet-drawer-title" className="text-lg font-bold text-white">
+                Centro de Flotilla y Comunidad
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowFleetDrawer(false)}
+                aria-label="Cerrar panel"
+                className="min-w-[42px] min-h-[42px] rounded-xl bg-[#242A3A] text-slate-200 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#11141C] border border-slate-800 mb-4">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('routes')}
+                className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  drawerTab === 'routes'
+                    ? 'bg-[#1EA463] text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Rutas Autorizadas ({authorizedRoutes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('reports')}
+                className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  drawerTab === 'reports'
+                    ? 'bg-orange-500 text-slate-950'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Reportes en Ruta ({incidents.length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
+              {drawerTab === 'routes' ? (
+                <>
+                  <form
+                    onSubmit={handleSaveAuthRoute}
+                    className="p-3.5 rounded-xl bg-[#11141C] border border-slate-800 space-y-2.5"
+                  >
+                    <p className="text-xs font-semibold text-slate-200">
+                      Autorizar ruta actual ({selectedOrigin.name.split(' (')[0]} →{' '}
+                      {selectedDestination.name.split(' (')[0]})
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={driverInput}
+                        onChange={(e) => setDriverInput(e.target.value)}
+                        placeholder="Nombre del operador (ej. Luis Pérez Eco-08)"
+                        className="flex-1 min-w-0 h-11 px-3 rounded-lg bg-[#1A1F2B] border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[44px] px-3.5 rounded-lg bg-[#1EA463] hover:bg-[#199458] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Asignar</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="space-y-2.5">
+                    {authorizedRoutes.map((ar) => (
+                      <div
+                        key={ar.id}
+                        className="p-3.5 rounded-xl bg-[#1F2534] border border-slate-800 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">{ar.title}</p>
+                          <p className="text-xs text-slate-400 mt-0.5 truncate">
+                            {ar.code} · {ar.assignedDriver}
+                          </p>
+                          {ar.notes && (
+                            <p className="text-xs text-slate-300 mt-1 line-clamp-2">{ar.notes}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLaunchAuthorizedRoute(ar);
+                            setShowFleetDrawer(false);
+                          }}
+                          className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Activar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-2.5">
+                  {incidents.map((inc) => (
+                    <div
+                      key={inc.id}
+                      className="p-3.5 rounded-xl bg-[#1F2534] border border-slate-800 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-white">{inc.label}</span>
+                        <span className="text-xs font-mono text-slate-400">
+                          {inc.reportedBy || 'Operador'} · {inc.timestamp}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {inc.comment || 'Incidencia reportada en carretera.'}
+                      </p>
+                    </div>
+                  ))}
+                  {incidents.length === 0 && (
+                    <p className="text-sm text-slate-400 text-center py-6">
+                      Sin reportes activos en este corredor.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

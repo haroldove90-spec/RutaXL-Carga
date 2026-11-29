@@ -1,29 +1,47 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownUp,
   Ban,
+  BookmarkPlus,
   CheckCircle2,
+  ClipboardCheck,
   Compass,
   Scale,
   ShieldCheck,
 } from 'lucide-react';
-import { predefinedTrucks, TruckProfile } from '../types';
+import { AuthorizedRoute, TruckProfile } from '../types';
 import { TruckIllustration } from './TruckIllustration';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TruckSelectorProps {
+  trucks: TruckProfile[];
   selectedTruck: TruckProfile;
+  authorizedRoutes: AuthorizedRoute[];
   onSelectPreset: (truck: TruckProfile) => void;
-  onUpdateField: (field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>, value: number) => void;
+  onUpdateField: (
+    field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
+    value: number
+  ) => void;
+  onSaveCustomTruck: (name: string) => void;
+  onLaunchAuthorizedRoute: (authRoute: AuthorizedRoute) => void;
   onConfirm: () => void;
 }
 
 export const TruckSelector: React.FC<TruckSelectorProps> = ({
+  trucks,
   selectedTruck,
+  authorizedRoutes,
   onSelectPreset,
   onUpdateField,
+  onSaveCustomTruck,
+  onLaunchAuthorizedRoute,
   onConfirm,
 }) => {
+  const [showSaveForm, setShowSaveForm] = useState(false);
+  const [customUnitName, setCustomUnitName] = useState('');
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
   const handleNumericChange = (
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
     raw: string
@@ -34,10 +52,21 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
     }
   };
 
+  const handleSaveUnit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = customUnitName.trim();
+    if (!cleaned) return;
+    onSaveCustomTruck(cleaned);
+    setCustomUnitName('');
+    setShowSaveForm(false);
+    setSavedNotice(`Unidad "${cleaned}" guardada en flotilla.`);
+    setTimeout(() => setSavedNotice(null), 3200);
+  };
+
   return (
     <div className="min-h-[100dvh] w-full bg-[#11131A] text-slate-100 flex flex-col">
-      {/* Cabecera compacta estilo cabina */}
-      <header className="sticky top-0 z-20 bg-[#151822]/95 backdrop-blur-md border-b border-slate-800/80 px-4 lg:px-8 h-14 flex items-center justify-between">
+      {/* Cabecera compacta estilo cabina con botón PWA */}
+      <header className="sticky top-0 z-20 bg-[#151822]/95 backdrop-blur-md border-b border-slate-800/80 px-4 lg:px-8 h-14 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
             <Compass className="w-4 h-4 text-emerald-400" />
@@ -46,9 +75,13 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             RutaXL Carga
           </span>
         </div>
-        <span className="text-xs font-medium text-slate-400 truncate pl-3">
-          Normativa SCT · NOM-012
-        </span>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <span className="hidden sm:inline text-xs font-medium text-slate-400 whitespace-nowrap">
+            Normativa SCT · NOM-012
+          </span>
+          <PWAInstallButton />
+        </div>
       </header>
 
       {/* Contenido principal Mobile-First con expansión limpia en tablet/escritorio */}
@@ -63,10 +96,10 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Columna izquierda (Mobile: arriba) — Cuadrícula 2x2 de camiones predefinidos */}
-          <section className="lg:col-span-7" aria-label="Perfiles de camiones predefinidos">
+          {/* Columna izquierda — Cuadrícula de camiones predefinidos y de flotilla */}
+          <section className="lg:col-span-7 space-y-5" aria-label="Perfiles de camiones">
             <div className="grid grid-cols-2 gap-3 sm:gap-4">
-              {predefinedTrucks.map((truck) => {
+              {trucks.map((truck) => {
                 const isSelected = selectedTruck.id === truck.id;
                 const isFullRestricted = Boolean(truck.restrictedToETAndA);
 
@@ -76,23 +109,21 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                     type="button"
                     onClick={() => onSelectPreset(truck)}
                     aria-pressed={isSelected}
-                    className={`relative text-left rounded-2xl p-3.5 sm:p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-[0.985] min-h-[168px] sm:min-h-[188px] flex flex-col justify-between ${
+                    className={`relative text-left rounded-2xl p-3.5 sm:p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-[0.985] min-h-[168px] sm:min-h-[188px] flex flex-col justify-between cursor-pointer ${
                       isSelected
                         ? 'bg-[#1D2430] border-2 border-emerald-500 shadow-[0_0_0_1px_rgba(34,197,94,0.25),0_12px_28px_rgba(0,0,0,0.4)]'
                         : 'bg-[#1A1E29] border border-slate-800 hover:border-slate-600'
                     }`}
                   >
-                    {/* Nombre y clase SCT */}
                     <div>
-                      <h2 className="text-sm sm:text-base font-semibold text-white leading-snug">
+                      <h2 className="text-sm sm:text-base font-semibold text-white leading-snug truncate">
                         {truck.name}
                       </h2>
-                      <p className="text-xs text-slate-400 mt-0.5 font-mono">
-                        {truck.sctClass} · {truck.axles} ejes
+                      <p className="text-xs text-slate-400 mt-0.5 font-mono truncate">
+                        {truck.sctClass} · {truck.axles} ejes{truck.isCustom ? ' · Flotilla' : ''}
                       </p>
                     </div>
 
-                    {/* Silueta vectorial del camión */}
                     <div className="my-2.5 flex items-center justify-center">
                       <TruckIllustration
                         type={truck.visualType}
@@ -101,7 +132,6 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                       />
                     </div>
 
-                    {/* Métricas clave + indicador visual */}
                     <div className="flex items-end justify-between gap-2 pt-1">
                       <div className="space-y-1 text-xs sm:text-sm font-mono tabular-nums text-slate-200">
                         <div className="flex items-center gap-1.5">
@@ -133,7 +163,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
 
             {/* Nota normativa para la unidad seleccionada */}
             <div
-              className={`mt-4 rounded-xl p-3.5 border flex items-start gap-3 ${
+              className={`rounded-xl p-3.5 border flex items-start gap-3 ${
                 selectedTruck.restrictedToETAndA
                   ? 'bg-orange-500/10 border-orange-500/35 text-orange-200'
                   : 'bg-[#181C26] border-slate-800 text-slate-300'
@@ -156,9 +186,49 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                 </p>
               </div>
             </div>
+
+            {/* Etapa 3: Rutas Autorizadas asignadas por el dueño de la flotilla */}
+            {authorizedRoutes.length > 0 && (
+              <div className="bg-[#171B24] border border-slate-800/90 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2">
+                    <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-sm font-semibold text-white">
+                      Rutas Autorizadas por Flotilla
+                    </h2>
+                  </div>
+                  <span className="text-xs text-slate-400 font-mono">
+                    {authorizedRoutes.length} activas
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-800/80">
+                  {authorizedRoutes.slice(0, 3).map((authRoute) => (
+                    <button
+                      key={authRoute.id}
+                      type="button"
+                      onClick={() => onLaunchAuthorizedRoute(authRoute)}
+                      className="w-full text-left py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3 hover:bg-[#1E2432]/70 rounded-lg px-2 -mx-2 transition-colors cursor-pointer min-h-[56px]"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {authRoute.title}
+                        </p>
+                        <p className="text-xs text-slate-400 truncate mt-0.5">
+                          {authRoute.code} · {authRoute.assignedDriver}
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-emerald-400 whitespace-nowrap shrink-0">
+                        Cargar ruta
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
 
-          {/* Columna derecha (Mobile: abajo) — Campos editables de dimensiones + CTA */}
+          {/* Columna derecha — Campos editables de dimensiones + Guardar en Flotilla + CTA */}
           <section
             className="lg:col-span-5 bg-[#171B24] border border-slate-800/90 rounded-2xl p-4 sm:p-5"
             aria-label="Ajuste de dimensiones de la unidad"
@@ -167,10 +237,46 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               <h2 className="text-sm sm:text-base font-semibold text-white">
                 Ajustar medidas de la unidad
               </h2>
-              <span className="text-xs font-mono text-slate-400 tabular-nums">
-                {selectedTruck.sctClass}
-              </span>
+              <button
+                type="button"
+                onClick={() => setShowSaveForm((prev) => !prev)}
+                className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1.5 min-h-[36px] px-2 rounded-lg hover:bg-emerald-500/10 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <BookmarkPlus className="w-4 h-4" />
+                <span>Guardar unidad</span>
+              </button>
             </div>
+
+            {showSaveForm && (
+              <form
+                onSubmit={handleSaveUnit}
+                className="mb-4 p-3 rounded-xl bg-[#11141C] border border-slate-700 space-y-2.5"
+              >
+                <label htmlFor="custom-truck-name" className="block text-xs font-medium text-slate-300">
+                  Nombre / Económico de la empresa
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="custom-truck-name"
+                    type="text"
+                    value={customUnitName}
+                    onChange={(e) => setCustomUnitName(e.target.value)}
+                    placeholder="Ej. Kenworth T680 Eco-14"
+                    className="flex-1 min-w-0 h-11 px-3 rounded-lg bg-[#1A1F2B] border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[44px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    Guardar
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {savedNotice && (
+              <p className="mb-3 text-xs text-emerald-300 font-medium">{savedNotice}</p>
+            )}
 
             <div className="grid grid-cols-2 gap-3.5">
               {/* Altura */}

@@ -7,6 +7,8 @@ import {
   CornerUpLeft,
   CornerUpRight,
   GitMerge,
+  Minimize2,
+  ParkingSquare,
   Plus,
   ShieldAlert,
   StepForward,
@@ -31,6 +33,7 @@ interface NavigationOverlayProps {
   route: RouteResult;
   incidents: IncidentReport[];
   truckProgressIndex: number;
+  maneuverStepIndex: number;
   speedKmh: number;
   remainingKm: number;
   remainingMinutes: number;
@@ -49,32 +52,46 @@ const INCIDENT_OPTIONS: {
   icon: React.FC<{ className?: string }>;
 }[] = [
   {
+    type: 'puente_bajo',
+    label: 'Puente Bajo',
+    buttonTitle: 'Puente Bajo',
+    circleClass: 'bg-[#F97316] text-[#171923]',
+    icon: TriangleAlert,
+  },
+  {
+    type: 'calle_estrecha',
+    label: 'Calle Estrecha',
+    buttonTitle: 'Calle Estrecha',
+    circleClass: 'bg-[#FACC15] text-[#171923]',
+    icon: Minimize2,
+  },
+  {
+    type: 'bloqueo',
+    label: 'Bloqueo / Cierre',
+    buttonTitle: 'Bloqueo',
+    circleClass: 'bg-[#EF4444] text-white',
+    icon: Construction,
+  },
+  {
+    type: 'paradero_seguro',
+    label: 'Paradero Seguro',
+    buttonTitle: 'Paradero Seguro',
+    circleClass: 'bg-[#22C55E] text-[#052E16]',
+    icon: ParkingSquare,
+  },
+  {
     type: 'reten',
     label: 'Retén / Guardia',
     buttonTitle: 'Retén',
-    circleClass: 'bg-[#FACC15] text-[#171923]',
+    circleClass: 'bg-[#EAB308] text-[#171923]',
     icon: ShieldAlert,
   },
   {
     type: 'accidente',
-    label: 'Accidente Vial',
+    label: 'Accidente',
     buttonTitle: 'Accidente',
     circleClass: 'bg-[#F59E0B] text-[#171923]',
     icon: AlertOctagon,
-  },
-  {
-    type: 'cierre',
-    label: 'Cierre de Vía',
-    buttonTitle: 'Cierre',
-    circleClass: 'bg-[#FB923C] text-[#171923]',
-    icon: Construction,
-  },
-  {
-    type: 'puente_bajo',
-    label: 'Obra / Puente Bajo',
-    buttonTitle: 'Puente Bajo',
-    circleClass: 'bg-[#F97316] text-[#171923]',
-    icon: TriangleAlert,
   },
 ];
 
@@ -83,6 +100,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   route,
   incidents,
   truckProgressIndex,
+  maneuverStepIndex,
   speedKmh,
   remainingKm,
   remainingMinutes,
@@ -97,7 +115,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   const [comment, setComment] = useState('');
   const [confirmationToast, setConfirmationToast] = useState<string | null>(null);
 
-  const maneuverIndex = Math.min(truckProgressIndex, route.maneuvers.length - 1);
+  const maneuverIndex = Math.min(maneuverStepIndex, Math.max(0, route.maneuvers.length - 1));
   const currentManeuver: ManeuverStep = route.maneuvers[maneuverIndex] || {
     id: 'default',
     instruction: 'Manténgase en carril de carga pesada',
@@ -112,7 +130,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   const speedRatio = Math.min(1, Math.max(0, speedKmh / maxSpeed));
   const arcRadius = 46;
   const arcCircumference = 2 * Math.PI * arcRadius;
-  const visibleArcLength = arcCircumference * 0.75; // 270 grados
+  const visibleArcLength = arcCircumference * 0.75;
   const dashOffset = visibleArcLength * (1 - speedRatio);
 
   const handleSendReport = (e: React.FormEvent) => {
@@ -121,7 +139,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
     onSubmitIncident(chosen.type, chosen.buttonTitle, comment.trim());
     setComment('');
     setIsReportModalOpen(false);
-    setConfirmationToast(`Reporte enviado: ${chosen.label}`);
+    setConfirmationToast(`Reporte comunitario publicado: ${chosen.label}`);
     setTimeout(() => setConfirmationToast(null), 3500);
   };
 
@@ -146,7 +164,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         />
       </div>
 
-      {/* Indicador grande de próxima maniobra en la parte superior (Verde Carretera) */}
+      {/* Indicador grande de próxima maniobra en la parte superior */}
       <header className="absolute top-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none">
         <div className="max-w-xl mx-auto lg:mx-0 pointer-events-auto rounded-2xl overflow-hidden shadow-2xl border border-emerald-400/30">
           <div className="bg-[#1B8A52] px-4 py-3.5 sm:px-5 sm:py-4 flex items-center gap-3.5">
@@ -173,7 +191,6 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
           </div>
         </div>
 
-        {/* Confirmación breve tras enviar reporte */}
         {confirmationToast && (
           <div className="mt-2.5 max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#171C28]/95 border border-emerald-500/60 text-emerald-200 rounded-xl px-4 py-2.5 text-sm font-medium flex items-center gap-2 shadow-xl">
             <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
@@ -192,11 +209,11 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         <Plus className="w-8 h-8" strokeWidth={3} />
       </button>
 
-      {/* Panel inferior de telemetría en cabina (Velocímetro + ETA + Restan km) */}
+      {/* Panel inferior de telemetría en cabina */}
       <footer className="absolute bottom-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none">
         <div className="max-w-xl mx-auto lg:mx-0 lg:w-[440px] pointer-events-auto bg-[#151924]/95 backdrop-blur-md border border-slate-700/80 rounded-3xl p-3.5 shadow-2xl space-y-3">
           <div className="grid grid-cols-2 gap-3 items-center">
-            {/* Velocímetro circular con arco SVG */}
+            {/* Velocímetro circular */}
             <div className="bg-[#1C212F] border border-slate-800 rounded-2xl p-2.5 flex items-center justify-center">
               <div className="relative w-28 h-24 flex items-center justify-center">
                 <svg
@@ -247,7 +264,6 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
             </div>
           </div>
 
-          {/* Barra inferior Restan km + controles de cabina */}
           <div className="flex items-center gap-2">
             <div className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#212736] border border-slate-700/70 flex items-center justify-between">
               <span className="text-sm font-medium text-slate-300">Restan:</span>
@@ -277,7 +293,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         </div>
       </footer>
 
-      {/* Modal de Reporte de Incidencia (Estilo cabina alto contraste) */}
+      {/* Modal de Reporte Comunitario en Ruta */}
       {isReportModalOpen && (
         <div
           className="fixed inset-0 z-[700] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -287,11 +303,11 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         >
           <form
             onSubmit={handleSendReport}
-            className="w-full sm:max-w-md bg-[#1B1F2C] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl p-5 pb-6 shadow-2xl"
+            className="w-full sm:max-w-md max-h-[90vh] overflow-y-auto bg-[#1B1F2C] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl p-5 pb-6 shadow-2xl"
           >
             <div className="w-10 h-1.5 bg-slate-600 rounded-full mx-auto mb-3 sm:hidden" />
 
-            <div className="flex items-center justify-between mb-5">
+            <div className="flex items-center justify-between mb-4">
               <h2 id="report-modal-title" className="text-xl font-bold text-white">
                 Reporte de Incidencia
               </h2>
@@ -305,8 +321,8 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
               </button>
             </div>
 
-            {/* Cuadrícula 2x2 de botones grandes */}
-            <div className="grid grid-cols-2 gap-4 mb-5">
+            {/* Cuadrícula de 6 botones grandes para cabina */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
               {INCIDENT_OPTIONS.map((option) => {
                 const Icon = option.icon;
                 const isSelected = selectedIncidentType === option.type;
@@ -315,18 +331,18 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
                     key={option.type}
                     type="button"
                     onClick={() => setSelectedIncidentType(option.type)}
-                    className={`rounded-2xl p-3.5 flex flex-col items-center justify-center gap-2.5 transition-all cursor-pointer min-h-[126px] ${
+                    className={`rounded-2xl p-3 flex flex-col items-center justify-center gap-2 transition-all cursor-pointer min-h-[112px] ${
                       isSelected
                         ? 'bg-[#283044] ring-2 ring-orange-400 shadow-lg'
                         : 'bg-[#212636] hover:bg-[#272D40] border border-slate-700/60'
                     }`}
                   >
                     <div
-                      className={`w-16 h-16 rounded-full flex items-center justify-center shadow-lg ${option.circleClass}`}
+                      className={`w-14 h-14 rounded-full flex items-center justify-center shadow-lg ${option.circleClass}`}
                     >
-                      <Icon className="w-8 h-8" />
+                      <Icon className="w-7 h-7" />
                     </div>
-                    <span className="text-sm font-semibold text-white text-center leading-tight">
+                    <span className="text-xs sm:text-sm font-semibold text-white text-center leading-tight">
                       {option.buttonTitle}
                     </span>
                   </button>
@@ -334,7 +350,6 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
               })}
             </div>
 
-            {/* Comentarios opcionales */}
             <div className="mb-4">
               <label htmlFor="incident-comment" className="sr-only">
                 Comentarios adicionales (opcional)
@@ -344,12 +359,11 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
                 rows={2}
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
-                placeholder="Comentarios adicionales (opcional, ej. altura real 3.9m)"
+                placeholder="Comentarios adicionales (ej. gálibo real 3.9m, paradero con vigilancia)"
                 className="w-full rounded-xl bg-[#141722] border border-slate-700 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-orange-400 resize-none"
               />
             </div>
 
-            {/* Botón grande Enviar Reporte */}
             <button
               type="submit"
               className="w-full min-h-[54px] rounded-xl bg-[#F2741F] hover:bg-[#E06512] active:scale-[0.985] text-white font-bold text-base shadow-lg shadow-orange-950/50 transition-all cursor-pointer"
