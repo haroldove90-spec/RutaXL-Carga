@@ -317,6 +317,16 @@ function logSupabaseWriteIssue(table: string, action: string, err: { code?: stri
   console.warn(`[Ruta Pesada · Supabase] Error en ${table} (${action}):`, err.message);
 }
 
+async function hasActiveSupabaseSession(): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return Boolean(data.session?.access_token);
+  } catch {
+    return false;
+  }
+}
+
 async function loadSupabaseProfile(
   userId: string,
   fallbackEmail: string,
@@ -689,9 +699,13 @@ export async function updateUserProfile(
       .update(patch)
       .eq('id', updates.id)
       .select()
-      .single();
+      .maybeSingle();
 
-    if (!error && data) {
+    if (error) {
+      logSupabaseWriteIssue('profiles', 'update', error);
+      return null;
+    }
+    if (data) {
       return mapRowToUserProfile(data as ProfileRow);
     }
     return null;
@@ -891,10 +905,11 @@ export async function deleteTruckProfile(truckId: string, user?: UserProfile | n
   const filtered = existing.filter((t) => t.id !== truckId);
   writeLocal(STORAGE_KEYS.trucks, filtered);
 
-  if (supabase) {
+  if (supabase && user && !user.isGuest && (await hasActiveSupabaseSession())) {
     try {
-      const dbId = toScopedTruckDbId(truckId, user && !user.isGuest ? user.id : undefined);
-      await supabase.from('truck_profiles').delete().eq('id', dbId);
+      const dbId = toScopedTruckDbId(truckId, user.id);
+      const { error } = await supabase.from('truck_profiles').delete().eq('id', dbId);
+      if (error) logSupabaseWriteIssue('truck_profiles', 'delete', error);
     } catch {
       // Eliminado localmente
     }
@@ -980,7 +995,9 @@ export async function insertRoadReport(
         .select()
         .single();
 
-      if (!error && data) {
+      if (error) {
+        logSupabaseWriteIssue('road_reports', 'insert', error);
+      } else if (data) {
         return mapRowToRoadReport(data as RoadReportRow);
       }
     } catch {
@@ -996,9 +1013,10 @@ export async function resolveRoadReport(reportId: string): Promise<void> {
   const filtered = existing.filter((r) => r.id !== reportId);
   writeLocal(STORAGE_KEYS.reports, filtered);
 
-  if (supabase) {
+  if (supabase && (await hasActiveSupabaseSession())) {
     try {
-      await supabase.from('road_reports').delete().eq('id', reportId);
+      const { error } = await supabase.from('road_reports').delete().eq('id', reportId);
+      if (error) logSupabaseWriteIssue('road_reports', 'delete', error);
     } catch {
       // Resuelto localmente
     }
@@ -1160,9 +1178,13 @@ export async function updateAuthorizedRouteStatus(
     existing.map((r) => (r.id === routeId ? { ...r, status } : r))
   );
 
-  if (supabase) {
+  if (supabase && (await hasActiveSupabaseSession())) {
     try {
-      await supabase.from('authorized_routes').update({ status }).eq('id', routeId);
+      const { error } = await supabase
+        .from('authorized_routes')
+        .update({ status })
+        .eq('id', routeId);
+      if (error) logSupabaseWriteIssue('authorized_routes', 'update', error);
     } catch {
       // Actualizado localmente
     }
@@ -1176,9 +1198,10 @@ export async function deleteAuthorizedRoute(routeId: string): Promise<void> {
     existing.filter((r) => r.id !== routeId)
   );
 
-  if (supabase) {
+  if (supabase && (await hasActiveSupabaseSession())) {
     try {
-      await supabase.from('authorized_routes').delete().eq('id', routeId);
+      const { error } = await supabase.from('authorized_routes').delete().eq('id', routeId);
+      if (error) logSupabaseWriteIssue('authorized_routes', 'delete', error);
     } catch {
       // Eliminado localmente
     }
@@ -1460,9 +1483,10 @@ export async function deleteTripRecord(tripId: string): Promise<void> {
   const existing = readLocal<TripRecord[]>(STORAGE_KEYS.trips, []);
   writeLocal(STORAGE_KEYS.trips, existing.filter((t) => t.id !== tripId));
 
-  if (supabase) {
+  if (supabase && (await hasActiveSupabaseSession())) {
     try {
-      await supabase.from('trip_history').delete().eq('id', tripId);
+      const { error } = await supabase.from('trip_history').delete().eq('id', tripId);
+      if (error) logSupabaseWriteIssue('trip_history', 'delete', error);
     } catch {
       // Eliminado localmente
     }
