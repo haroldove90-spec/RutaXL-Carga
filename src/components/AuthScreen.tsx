@@ -17,6 +17,7 @@ import {
 import { UserProfile, UserRole } from '../types';
 import {
   requestPasswordReset,
+  resendConfirmationEmail,
   signInUser,
   signUpUser,
   updateUserPassword,
@@ -58,6 +59,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [licenseType, setLicenseType] = useState(LICENSE_OPTIONS[0]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResendingConfirm, setIsResendingConfirm] = useState(false);
+  const [canResendConfirm, setCanResendConfirm] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
@@ -104,7 +107,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         const res = await signInUser(email, password);
         if (res.error) {
           setErrorMessage(res.error);
+          if (res.error.toLowerCase().includes('confirmado')) {
+            setCanResendConfirm(true);
+          }
         } else if (res.user) {
+          setCanResendConfirm(false);
           onAuthenticated(res.user);
         }
       } else {
@@ -119,17 +126,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         });
         if (res.error) {
           setErrorMessage(res.error);
+          if (res.error.toLowerCase().includes('ya está registrado')) {
+            setCanResendConfirm(true);
+          }
         } else if (res.needsEmailConfirmation) {
+          setCanResendConfirm(true);
           setInfoMessage(
             'Cuenta creada. Revisa tu correo electrónico para confirmar tu cuenta y luego inicia sesión.'
           );
           setMode('login');
         } else if (res.user) {
+          setCanResendConfirm(false);
           onAuthenticated(res.user);
         }
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    setErrorMessage(null);
+    setInfoMessage(null);
+    setIsResendingConfirm(true);
+    try {
+      const res = await resendConfirmationEmail(email);
+      if (res.error) {
+        setErrorMessage(res.error);
+      } else {
+        setInfoMessage('Correo de confirmación reenviado. Revisa tu bandeja de entrada o spam.');
+      }
+    } finally {
+      setIsResendingConfirm(false);
     }
   };
 
@@ -234,6 +262,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <CheckCircle2 className="w-4 h-4 text-[#7ED21B] shrink-0 mt-0.5" />
                 <span>{infoMessage}</span>
               </div>
+            )}
+
+            {canResendConfirm && email.includes('@') && (
+              <button
+                type="button"
+                disabled={isResendingConfirm}
+                onClick={handleResendConfirmation}
+                className="w-full min-h-[40px] rounded-xl bg-[#0E1820] hover:bg-[#1A2C3A] border border-[#FDBE20]/50 text-[#FDBE20] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isResendingConfirm
+                  ? 'Reenviando correo...'
+                  : 'Reenviar correo de confirmación'}
+              </button>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">

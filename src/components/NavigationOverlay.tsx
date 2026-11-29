@@ -177,6 +177,15 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   const [drivingMinutes, setDrivingMinutes] = useState<number>(0);
   const nom87AlertedRef = useRef<boolean>(false);
 
+  useEffect(() => {
+    if (tripStartedAt) {
+      const parsed = new Date(tripStartedAt).getTime();
+      if (Number.isFinite(parsed)) {
+        setNom87StartMs(parsed);
+      }
+    }
+  }, [tripStartedAt]);
+
   // Modal de cierre rápido de viaje + gastos (casetas, diésel, notas)
   const [isFinishModalOpen, setIsFinishModalOpen] = useState(false);
   const [finishStatus, setFinishStatus] = useState<'completado' | 'cancelado'>('completado');

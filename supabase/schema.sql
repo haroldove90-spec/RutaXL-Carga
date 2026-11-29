@@ -16,6 +16,17 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
+-- Asegurar columnas en caso de que public.profiles ya existiera de una versión anterior
+alter table public.profiles add column if not exists email text not null default '';
+alter table public.profiles add column if not exists full_name text not null default 'Operador';
+alter table public.profiles add column if not exists role text not null default 'operador';
+alter table public.profiles add column if not exists company_name text not null default 'Independiente';
+alter table public.profiles add column if not exists economic_number text not null default '';
+alter table public.profiles add column if not exists license_type text not null default 'Federal Tipo B';
+alter table public.profiles add column if not exists default_truck_id text;
+alter table public.profiles add column if not exists created_at timestamptz not null default now();
+alter table public.profiles add column if not exists updated_at timestamptz not null default now();
+
 -- Funciones auxiliares SECURITY DEFINER para políticas RLS sin recursión
 create or replace function public.is_fleet_admin()
 returns boolean
@@ -52,16 +63,25 @@ begin
   values (
     new.id,
     coalesce(new.email, ''),
-    coalesce(new.raw_user_meta_data->>'full_name', split_part(coalesce(new.email, 'Operador'), '@', 1)),
+    coalesce(
+      nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
+      split_part(coalesce(new.email, 'Operador'), '@', 1)
+    ),
     case
       when new.raw_user_meta_data->>'role' = 'admin_flotilla' then 'admin_flotilla'
       else 'operador'
     end,
-    coalesce(nullif(new.raw_user_meta_data->>'company_name', ''), 'Independiente'),
-    coalesce(new.raw_user_meta_data->>'economic_number', ''),
-    coalesce(nullif(new.raw_user_meta_data->>'license_type', ''), 'Federal Tipo B')
+    coalesce(nullif(trim(new.raw_user_meta_data->>'company_name'), ''), 'Independiente'),
+    coalesce(trim(new.raw_user_meta_data->>'economic_number'), ''),
+    coalesce(nullif(trim(new.raw_user_meta_data->>'license_type'), ''), 'Federal Tipo B')
   )
-  on conflict (id) do nothing;
+  on conflict (id) do update set
+    email = excluded.email,
+    full_name = coalesce(nullif(trim(public.profiles.full_name), ''), excluded.full_name),
+    company_name = coalesce(nullif(trim(public.profiles.company_name), ''), excluded.company_name),
+    economic_number = coalesce(nullif(trim(public.profiles.economic_number), ''), excluded.economic_number),
+    license_type = coalesce(nullif(trim(public.profiles.license_type), ''), excluded.license_type),
+    updated_at = now();
   return new;
 end;
 $$;
@@ -70,6 +90,28 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user_profile();
+
+-- Sincronizar automáticamente a public.profiles cualquier usuario ya registrado en auth.users
+insert into public.profiles (id, email, full_name, role, company_name, economic_number, license_type)
+select
+  u.id,
+  coalesce(u.email, ''),
+  coalesce(
+    nullif(trim(u.raw_user_meta_data->>'full_name'), ''),
+    split_part(coalesce(u.email, 'Operador'), '@', 1)
+  ),
+  case
+    when u.raw_user_meta_data->>'role' = 'admin_flotilla' then 'admin_flotilla'
+    else 'operador'
+  end,
+  coalesce(nullif(trim(u.raw_user_meta_data->>'company_name'), ''), 'Independiente'),
+  coalesce(trim(u.raw_user_meta_data->>'economic_number'), ''),
+  coalesce(nullif(trim(u.raw_user_meta_data->>'license_type'), ''), 'Federal Tipo B')
+from auth.users u
+where not exists (
+  select 1 from public.profiles p where p.id = u.id
+)
+on conflict (id) do nothing;
 
 -- 2. Historial de viajes / Bitácora de rutas realizadas
 create table if not exists public.trip_history (
@@ -109,6 +151,14 @@ create table if not exists public.trip_history (
   started_at timestamptz not null default now(),
   finished_at timestamptz
 );
+
+alter table public.trip_history add column if not exists economic_number text default '';
+alter table public.trip_history add column if not exists destination_urban_cdmx boolean not null default false;
+alter table public.trip_history add column if not exists is_hazmat boolean not null default false;
+alter table public.trip_history add column if not exists avoid_tolls boolean not null default false;
+alter table public.trip_history add column if not exists checklist_completed boolean not null default false;
+alter table public.trip_history add column if not exists checklist_json jsonb;
+alter table public.trip_history add column if not exists finished_at timestamptz;
 
 -- 3. Perfiles de camión (creación, edición de medidas, HAZMAT y unidad seleccionada)
 create table if not exists public.truck_profiles (
@@ -191,6 +241,11 @@ create index if not exists idx_trip_history_company_started on public.trip_histo
 create index if not exists idx_truck_profiles_created_at on public.truck_profiles (created_at asc);
 create index if not exists idx_road_reports_created_at on public.road_reports (created_at desc);
 create index if not exists idx_authorized_routes_created_at on public.authorized_routes (created_at desc);
+
+-- Permisos base para usuarios autenticados y lectura pública de reportes viales
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.profiles, public.trip_history, public.truck_profiles, public.road_reports, public.authorized_routes to authenticated;
+grant select on public.road_reports to anon;
 
 -- Habilitar Row Level Security (RLS)
 alter table public.profiles enable row level security;

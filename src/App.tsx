@@ -117,6 +117,7 @@ export default function App() {
   const [avoidTolls, setAvoidTolls] = useState<boolean>(false);
   const [isCalculatingRoute, setIsCalculatingRoute] = useState<boolean>(false);
   const pendingVoiceAnnounceRef = useRef<boolean>(false);
+  const resumeRequestIdRef = useRef<number>(0);
 
   const activeOriginCoords: LatLng = selectedOrigin.isCurrentGps
     ? gpsCoords
@@ -1020,6 +1021,18 @@ export default function App() {
     setTruckProgressIndex(0);
 
     const startCoords = gpsSource === 'gps' ? gpsCoords : trip.originCoords;
+    // Cargar inmediatamente la ruta del viaje reanudado para evitar mostrar una ruta previa mientras HERE responde
+    const immediatePreview = simulatedRoutingAlternatives(
+      startCoords,
+      restoredDest,
+      foundTruck,
+      trip.originName,
+      trip.avoidTolls
+    );
+    setRoutes(immediatePreview);
+    setSelectedRouteIndex(0);
+
+    const reqId = ++resumeRequestIdRef.current;
     setIsCalculatingRoute(true);
     setView('navigate');
     try {
@@ -1031,13 +1044,16 @@ export default function App() {
         trip.originName,
         { avoidTolls: trip.avoidTolls }
       );
+      if (resumeRequestIdRef.current !== reqId) return;
       setRoutes(recalculated);
       setSelectedRouteIndex(0);
       if (voiceEnabled) {
         speakSpanish(`Reanudando viaje hacia ${restoredDest.name}.`, true);
       }
     } finally {
-      setIsCalculatingRoute(false);
+      if (resumeRequestIdRef.current === reqId) {
+        setIsCalculatingRoute(false);
+      }
     }
   };
 

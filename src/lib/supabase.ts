@@ -319,7 +319,16 @@ async function loadSupabaseProfile(userId: string, fallbackEmail: string, meta?:
       economic_number: String(meta?.economic_number || ''),
       license_type: String(meta?.license_type || 'Federal Tipo B'),
     };
-    await supabase.from('profiles').upsert(createdRow, { onConflict: 'id' });
+    const { error: upsertError } = await supabase
+      .from('profiles')
+      .upsert(createdRow, { onConflict: 'id' });
+    if (upsertError) {
+      console.error('[Ruta Pesada · Supabase] Error creando perfil en public.profiles:', upsertError.message);
+      const { error: insertError } = await supabase.from('profiles').insert(createdRow);
+      if (insertError) {
+        console.error('[Ruta Pesada · Supabase] Error insertando perfil:', insertError.message);
+      }
+    }
     return mapRowToUserProfile(createdRow);
   }
 
@@ -405,6 +414,32 @@ export async function requestPasswordReset(emailRaw: string): Promise<{ error?: 
   }
 }
 
+export async function resendConfirmationEmail(emailRaw: string): Promise<{ error?: string }> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    return { error: 'Ingresa tu correo electrónico primero.' };
+  }
+  if (!supabase) {
+    return { error: 'Supabase no está configurado en este entorno.' };
+  }
+  try {
+    const emailRedirectTo =
+      typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email,
+      options: { emailRedirectTo },
+    });
+    if (error) {
+      return { error: formatSupabaseAuthError(error.message) };
+    }
+    return {};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'No se pudo reenviar el correo de confirmación.';
+    return { error: formatSupabaseAuthError(msg) };
+  }
+}
+
 export async function updateUserPassword(newPassword: string): Promise<{ error?: string }> {
   if (newPassword.length < 6) {
     return { error: 'La nueva contraseña debe tener al menos 6 caracteres.' };
@@ -465,10 +500,13 @@ export async function signUpUser(input: SignUpInput): Promise<AuthActionResult> 
 
   if (supabase) {
     try {
+      const emailRedirectTo =
+        typeof window !== 'undefined' ? window.location.origin : undefined;
       const { data, error } = await supabase.auth.signUp({
         email,
         password: input.password,
         options: {
+          emailRedirectTo,
           data: {
             full_name: fullName,
             role: input.role,
@@ -481,6 +519,19 @@ export async function signUpUser(input: SignUpInput): Promise<AuthActionResult> 
 
       if (error) {
         return { error: formatSupabaseAuthError(error.message) };
+      }
+
+      // Cuando Confirm Email está activo y el correo ya existe en auth.users, Supabase devuelve identities: []
+      if (
+        data.user &&
+        !data.session &&
+        Array.isArray(data.user.identities) &&
+        data.user.identities.length === 0
+      ) {
+        return {
+          error:
+            'Este correo ya está registrado en Supabase. Confirma el correo enviado anteriormente o inicia sesión directamente.',
+        };
       }
 
       if (data.user && !data.session) {
@@ -505,6 +556,9 @@ export async function signUpUser(input: SignUpInput): Promise<AuthActionResult> 
     }
   }
 
+  console.warn(
+    '[Ruta Pesada] VITE_SUPABASE_URL o VITE_SUPABASE_ANON_KEY no están configuradas en este despliegue; la cuenta se guardó solo localmente.'
+  );
   // Respaldo local seguro (salted SHA-256, sin contraseñas en texto plano)
   const accounts = readLocal<LocalStoredAccount[]>(STORAGE_KEYS.localAccounts, []);
   if (accounts.some((a) => a.profile.email === email)) {
@@ -776,18 +830,24 @@ export async function upsertTruckProfile(
 
   if (supabase && user && !user.isGuest) {
     try {
-      await supabase
+      const { error: truckErr } = await supabase
         .from('truck_profiles')
         .upsert(mapTruckProfileToRow(truck, markAsSelected, user), { onConflict: 'id' });
+      if (truckErr) {
+        console.error('[Ruta Pesada · Supabase] Error guardando truck_profiles:', truckErr.message);
+      }
 
       if (markAsSelected) {
-        await supabase
+        const { error: profErr } = await supabase
           .from('profiles')
           .update({ default_truck_id: truck.id, updated_at: new Date().toISOString() })
           .eq('id', user.id);
+        if (profErr) {
+          console.error('[Ruta Pesada · Supabase] Error actualizando default_truck_id:', profErr.message);
+        }
       }
-    } catch {
-      // Mantiene copia local si falla la red
+    } catch (err) {
+      console.error('[Ruta Pesada · Supabase] Excepción en upsertTruckProfile:', err);
     }
   } else if (user && !user.isGuest && markAsSelected) {
     void updateUserProfile({ id: user.id, defaultTruckId: truck.id });
@@ -1029,7 +1089,7 @@ export async function saveAuthorizedRoute(
 
   if (supabase && user && !user.isGuest) {
     try {
-      await supabase.from('authorized_routes').insert({
+      const { error } = await supabase.from('authorized_routes').insert({
         id: route.id,
         user_id: user.id,
         company_name: user.companyName || 'Independiente',
@@ -1049,8 +1109,11 @@ export async function saveAuthorizedRoute(
         notes: route.notes,
         status: route.status,
       });
-    } catch {
-      // Guardado local ya exitoso
+      if (error) {
+        console.error('[Ruta Pesada · Supabase] Error guardando authorized_routes:', error.message);
+      }
+    } catch (err) {
+      console.error('[Ruta Pesada · Supabase] Excepción en saveAuthorizedRoute:', err);
     }
   }
 
@@ -1304,9 +1367,12 @@ export async function startTripRecord(
 
   if (supabase && user && !user.isGuest) {
     try {
-      await supabase.from('trip_history').insert(mapTripRecordToRow(trip, user));
-    } catch {
-      // Guardado local ya exitoso
+      const { error } = await supabase.from('trip_history').insert(mapTripRecordToRow(trip, user));
+      if (error) {
+        console.error('[Ruta Pesada · Supabase] Error insertando trip_history:', error.message);
+      }
+    } catch (err) {
+      console.error('[Ruta Pesada · Supabase] Excepción en startTripRecord:', err);
     }
   }
 
@@ -1342,11 +1408,18 @@ export async function finishTripRecord(
         .eq('id', trip.id)
         .select('id');
 
-      if (!updateErr && (!updatedRows || updatedRows.length === 0) && row.user_id === user.id) {
-        await supabase.from('trip_history').upsert(row, { onConflict: 'id' });
+      if (updateErr) {
+        console.error('[Ruta Pesada · Supabase] Error actualizando trip_history:', updateErr.message);
+      } else if ((!updatedRows || updatedRows.length === 0) && row.user_id === user.id) {
+        const { error: upsertErr } = await supabase
+          .from('trip_history')
+          .upsert(row, { onConflict: 'id' });
+        if (upsertErr) {
+          console.error('[Ruta Pesada · Supabase] Error en upsert trip_history:', upsertErr.message);
+        }
       }
-    } catch {
-      // Guardado local ya exitoso
+    } catch (err) {
+      console.error('[Ruta Pesada · Supabase] Excepción en finishTripRecord:', err);
     }
   }
 
