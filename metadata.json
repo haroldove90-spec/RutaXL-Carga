@@ -1,0 +1,6 @@
+{
+  "name": "RutaXL Carga",
+  "description": "Navegación GPS profesional para operadores de camiones de carga pesada en México, con perfiles de dimensiones, evasión de puentes bajos y alertas viales en cabina.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

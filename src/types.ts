@@ -1,0 +1,143 @@
+export type TruckVisualType = 'torton' | 'sencillo' | 'full' | 'rabon';
+
+export interface TruckProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  height: number; // metros
+  width: number;  // metros
+  length: number; // metros
+  weight: number; // toneladas (peso bruto vehicular)
+  axles: number;  // número de ejes
+  visualType: TruckVisualType;
+  restrictedToETAndA?: boolean;
+  sctClass: string;
+  restrictionNote?: string;
+}
+
+export const predefinedTrucks: TruckProfile[] = [
+  {
+    id: 'torton-3',
+    name: 'Torton (3 Ejes)',
+    shortName: 'Torton 3 Ejes',
+    height: 3.8,
+    width: 2.5,
+    length: 11.5,
+    weight: 24,
+    axles: 3,
+    visualType: 'torton',
+    sctClass: 'C3',
+    restrictionNote: 'Apto para vías primarias y libramientos urbanos',
+  },
+  {
+    id: 'trailer-sencillo-53',
+    name: "Tráiler Sencillo (53')",
+    shortName: "Tráiler Sencillo 53'",
+    height: 4.2,
+    width: 2.6,
+    length: 20.5,
+    weight: 38,
+    axles: 5,
+    visualType: 'sencillo',
+    sctClass: 'T3-S2',
+    restrictionNote: 'Evita puentes menores a 4.3m y carriles centrales CDMX',
+  },
+  {
+    id: 'trailer-full-9',
+    name: 'Tráiler Full (9 Ejes)',
+    shortName: "Tráiler Full 2x40'",
+    height: 4.25,
+    width: 2.6,
+    length: 31.0,
+    weight: 75.5,
+    axles: 9,
+    visualType: 'full',
+    restrictedToETAndA: true,
+    sctClass: 'T3-S2-R4',
+    restrictionNote: 'Solo permitido en carreteras federales tipo ET y A (NOM-012)',
+  },
+  {
+    id: 'rabon-2',
+    name: 'Rabón (2 Ejes)',
+    shortName: 'Rabón',
+    height: 3.4,
+    width: 2.4,
+    length: 8.5,
+    weight: 12,
+    axles: 2,
+    visualType: 'rabon',
+    sctClass: 'C2',
+    restrictionNote: 'Distribución urbana y corredores metropolitanos',
+  },
+];
+
+export type AppView = 'select' | 'map' | 'navigate';
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export interface DestinationOption {
+  id: string;
+  name: string;
+  region: string;
+  highwayCode: string;
+  coords: LatLng;
+  requiresUrbanCDMX: boolean;
+  roadClassification: 'ET' | 'A' | 'URBANA';
+  description: string;
+}
+
+export interface AvoidedRestriction {
+  id: string;
+  title: string;
+  location: string;
+  limitLabel: string;
+  coords: LatLng;
+  severity: 'warning' | 'danger';
+}
+
+export interface TollPoint {
+  id: string;
+  name: string;
+  coords: LatLng;
+  estimatedCostMXN: number;
+}
+
+export interface ManeuverStep {
+  id: string;
+  instruction: string;
+  subInstruction: string;
+  distanceKm: number;
+  direction: 'left' | 'right' | 'straight' | 'merge';
+  exitLabel: string;
+}
+
+export interface RouteResult {
+  safe: boolean;
+  alertMessage?: string;
+  alternateSuggestion?: string;
+  destination: DestinationOption;
+  originName: string;
+  distanceKm: number;
+  durationMinutes: number;
+  tollsCount: number;
+  estimatedTollsMXN: number;
+  polyline: [number, number][];
+  avoidedRestrictions: AvoidedRestriction[];
+  tollPoints: TollPoint[];
+  maneuvers: ManeuverStep[];
+  highwaySummary: string;
+}
+
+export type IncidentType = 'reten' | 'accidente' | 'cierre' | 'puente_bajo';
+
+export interface IncidentReport {
+  id: string;
+  type: IncidentType;
+  label: string;
+  comment: string;
+  coords: LatLng;
+  timestamp: string;
+}
