@@ -854,10 +854,8 @@ export async function fetchRoadReports(): Promise<IncidentReport[]> {
 
       if (!error && data) {
         const mapped = (data as RoadReportRow[]).map(mapRowToRoadReport);
-        if (mapped.length > 0) {
-          writeLocal(STORAGE_KEYS.reports, mapped);
-          return mapped;
-        }
+        writeLocal(STORAGE_KEYS.reports, mapped);
+        return mapped;
       }
     } catch {
       // Respaldo local
@@ -1010,7 +1008,7 @@ export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
         .from('authorized_routes')
         .select('*')
         .order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped = (data as AuthorizedRouteRow[]).map(mapRowToAuthorizedRoute);
         writeLocal(STORAGE_KEYS.routes, mapped);
         return mapped;
@@ -1217,10 +1215,18 @@ function mapRowToTripRecord(row: TripHistoryRow): TripRecord {
   };
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function mapTripRecordToRow(trip: TripRecord, user?: UserProfile | null): TripHistoryRow {
+  const preservedOwnerId = UUID_PATTERN.test(trip.userId)
+    ? trip.userId
+    : user && !user.isGuest
+      ? user.id
+      : null;
+
   return {
     id: trip.id,
-    user_id: user && !user.isGuest ? user.id : null,
+    user_id: preservedOwnerId,
     driver_name: trip.driverName,
     company_name: trip.companyName || 'Independiente',
     economic_number: trip.economicNumber || '',
@@ -1277,13 +1283,16 @@ export async function fetchTripHistory(user: UserProfile | null): Promise<TripRe
   }
 
   const allLocal = readLocal<TripRecord[]>(STORAGE_KEYS.trips, []);
-  if (!user) return allLocal;
+  if (!user) return [];
+  if (user.isGuest) {
+    return allLocal.filter((t) => t.userId === user.id);
+  }
   if (user.role === 'admin_flotilla' && user.companyName !== 'Independiente') {
     return allLocal.filter(
       (t) => t.userId === user.id || t.companyName === user.companyName
     );
   }
-  return allLocal.filter((t) => t.userId === user.id || user.isGuest);
+  return allLocal.filter((t) => t.userId === user.id);
 }
 
 export async function startTripRecord(
@@ -1317,9 +1326,25 @@ export async function finishTripRecord(
 
   if (supabase && user && !user.isGuest) {
     try {
-      await supabase
+      const row = mapTripRecordToRow(trip, user);
+      const { data: updatedRows, error: updateErr } = await supabase
         .from('trip_history')
-        .upsert(mapTripRecordToRow(trip, user), { onConflict: 'id' });
+        .update({
+          status: row.status,
+          actual_distance_km: row.actual_distance_km,
+          actual_duration_minutes: row.actual_duration_minutes,
+          actual_tolls_mxn: row.actual_tolls_mxn,
+          diesel_cost_mxn: row.diesel_cost_mxn,
+          other_expenses_mxn: row.other_expenses_mxn,
+          notes: row.notes,
+          finished_at: row.finished_at,
+        })
+        .eq('id', trip.id)
+        .select('id');
+
+      if (!updateErr && (!updatedRows || updatedRows.length === 0) && row.user_id === user.id) {
+        await supabase.from('trip_history').upsert(row, { onConflict: 'id' });
+      }
     } catch {
       // Guardado local ya exitoso
     }

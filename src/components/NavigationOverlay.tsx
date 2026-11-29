@@ -456,7 +456,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         type="button"
         onClick={() => setIsReportModalOpen(true)}
         aria-label="Reportar incidencia vial"
-        className="fixed right-4 bottom-60 sm:bottom-64 lg:bottom-24 lg:right-6 z-[520] w-16 h-16 rounded-full bg-[#E97F35] hover:bg-[#D76E25] active:scale-95 text-[#0E1820] shadow-[0_10px_30px_rgba(233,127,53,0.45)] border-2 border-[#FDBE20] flex items-center justify-center transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FDBE20]"
+        className="fixed right-4 bottom-[318px] sm:bottom-[324px] lg:bottom-24 lg:right-6 z-[520] w-16 h-16 rounded-full bg-[#E97F35] hover:bg-[#D76E25] active:scale-95 text-[#0E1820] shadow-[0_10px_30px_rgba(233,127,53,0.45)] border-2 border-[#FDBE20] flex items-center justify-center transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FDBE20]"
       >
         <Plus className="w-8 h-8" strokeWidth={3} />
       </button>

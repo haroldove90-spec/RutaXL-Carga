@@ -108,21 +108,23 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
   return (
     <div className="min-h-[100dvh] w-full bg-[#0E1820] text-slate-100 flex flex-col">
       {/* Cabecera compacta estilo cabina con logo sin encapsular, Bitácora, Cuenta y PWA */}
-      <header className="sticky top-0 z-20 bg-[#14222D]/95 backdrop-blur-md border-b border-[#243949] px-4 lg:px-8 h-16 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-20 bg-[#14222D]/95 backdrop-blur-md border-b border-[#243949] px-3 sm:px-4 lg:px-8 h-16 flex items-center justify-between gap-2">
         <img
           src={LOGO_URL}
           alt="Ruta Pesada"
-          className="h-9 sm:h-10 w-auto object-contain shrink-0"
+          className="h-8 sm:h-10 w-auto object-contain shrink-0"
         />
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenHistory}
+            aria-label="Bitácora de viajes"
+            title="Bitácora de viajes"
             className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <History className="w-4 h-4 text-[#7ED21B] shrink-0" />
-            <span>Bitácora</span>
+            <span className="hidden sm:inline">Bitácora</span>
             {tripsCount > 0 && (
               <span className="font-mono text-[#7ED21B] tabular-nums">({tripsCount})</span>
             )}
@@ -131,11 +133,11 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
           <button
             type="button"
             onClick={user.isGuest ? onOpenAuth : onOpenHistory}
-            className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer max-w-[140px] sm:max-w-[200px]"
+            className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer max-w-[116px] sm:max-w-[200px]"
           >
             <UserCircle2 className="w-4 h-4 text-[#FDBE20] shrink-0" />
             <span className="truncate">
-              {user.isGuest ? 'Iniciar sesión' : user.fullName.split(' ')[0]}
+              {user.isGuest ? 'Entrar' : user.fullName.split(' ')[0]}
             </span>
           </button>
 

@@ -228,8 +228,16 @@ create policy "Registrar viaje propio" on public.trip_history
   for insert with check (auth.uid() = user_id);
 
 drop policy if exists "Actualizar viaje propio" on public.trip_history;
-create policy "Actualizar viaje propio" on public.trip_history
-  for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+drop policy if exists "Actualizar viaje propio o de empresa" on public.trip_history;
+create policy "Actualizar viaje propio o de empresa" on public.trip_history
+  for update using (
+    auth.uid() = user_id
+    or (public.is_fleet_admin() and company_name <> 'Independiente' and company_name = public.my_company_name())
+  )
+  with check (
+    auth.uid() = user_id
+    or (public.is_fleet_admin() and company_name <> 'Independiente' and company_name = public.my_company_name())
+  );
 
 drop policy if exists "Eliminar viaje propio o admin" on public.trip_history;
 create policy "Eliminar viaje propio o admin" on public.trip_history

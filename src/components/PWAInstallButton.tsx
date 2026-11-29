@@ -24,10 +24,13 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={handleClick}
-        className="min-h-[38px] px-3 rounded-xl bg-[#7ED21B]/15 hover:bg-[#7ED21B]/25 border border-[#7ED21B]/45 text-[#7ED21B] text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        aria-label="Instalar Ruta Pesada"
+        title="Instalar App"
+        className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#7ED21B]/15 hover:bg-[#7ED21B]/25 border border-[#7ED21B]/45 text-[#7ED21B] text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
-        <Download className="w-3.5 h-3.5" />
-        <span>Instalar App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden sm:inline">Instalar App</span>
+        <span className="sm:hidden">App</span>
       </button>
 
       {showGuideModal && (

@@ -112,7 +112,19 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     mapRef.current = map;
 
+    const containerEl = containerRef.current;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && containerEl
+        ? new ResizeObserver(() => {
+            map.invalidateSize({ animate: false });
+          })
+        : null;
+    if (resizeObserver && containerEl) {
+      resizeObserver.observe(containerEl);
+    }
+
     return () => {
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       routeLayerRef.current = null;
@@ -236,9 +248,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         if (lastFittedRouteKeyRef.current !== routeSignature) {
           lastFittedRouteKeyRef.current = routeSignature;
           const bounds = routeLine.getBounds();
+          const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
           map.fitBounds(bounds, {
-            paddingTopLeft: [40, 150],
-            paddingBottomRight: [40, 240],
+            paddingTopLeft: isDesktop ? [460, 80] : [28, 76],
+            paddingBottomRight: isDesktop ? [40, 60] : [28, 36],
             maxZoom: 13,
           });
         }
@@ -401,7 +414,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
           isNavigating && !isFollowing
             ? 'bg-[#FDBE20] border-2 border-[#0E1820] text-[#0E1820]'
             : 'bg-[#14222D]/95 border border-[#243949] text-slate-100 hover:text-[#7ED21B] hover:border-[#7ED21B]'
-        } ${isNavigating ? 'bottom-56 lg:bottom-8' : 'bottom-6'}`}
+        } ${isNavigating ? 'bottom-[254px] sm:bottom-[260px] lg:bottom-8' : 'bottom-4'}`}
       >
         <LocateFixed className="w-5 h-5" />
       </button>

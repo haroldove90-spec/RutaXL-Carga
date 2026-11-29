@@ -84,6 +84,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [isPasswordRecoveryMode, setIsPasswordRecoveryMode] = useState<boolean>(false);
+  const isPasswordRecoveryRef = useRef<boolean>(false);
   const [showSplash, setShowSplash] = useState<boolean>(true);
 
   useEffect(() => {
@@ -170,9 +171,20 @@ export default function App() {
   // 1. Verificar sesión de usuario al iniciar (Supabase Auth o respaldo local)
   useEffect(() => {
     let active = true;
+    const hasRecoveryUrlHash =
+      typeof window !== 'undefined' && window.location.hash.includes('type=recovery');
+
+    if (hasRecoveryUrlHash) {
+      isPasswordRecoveryRef.current = true;
+      setIsPasswordRecoveryMode(true);
+    }
+
     getCurrentUserProfile().then((profile) => {
       if (!active) return;
-      if (profile) {
+      if (isPasswordRecoveryRef.current) {
+        if (profile) setCurrentUser(profile);
+        setView('auth');
+      } else if (profile) {
         setCurrentUser(profile);
         setView('select');
       } else {
@@ -185,13 +197,14 @@ export default function App() {
       if (!active) return;
       if (event === 'PASSWORD_RECOVERY') {
         if (profile) setCurrentUser(profile);
+        isPasswordRecoveryRef.current = true;
         setIsPasswordRecoveryMode(true);
         setView('auth');
         return;
       }
       if (profile) {
         setCurrentUser(profile);
-        setView((prev) => (prev === 'auth' && !isPasswordRecoveryMode ? 'select' : prev));
+        setView((prev) => (prev === 'auth' && !isPasswordRecoveryRef.current ? 'select' : prev));
       }
     });
 
@@ -199,7 +212,7 @@ export default function App() {
       active = false;
       unsubAuth();
     };
-  }, [isPasswordRecoveryMode]);
+  }, []);
 
   // 2. Cargar datos de flotilla, reportes, operadores e historial para el usuario activo
   useEffect(() => {
@@ -581,8 +594,13 @@ export default function App() {
   const handleSignOut = async () => {
     await signOutUser();
     saveActiveTripSession(null);
+    isPasswordRecoveryRef.current = false;
     setCurrentUser(null);
     setActiveTrip(null);
+    setTrucks(predefinedTrucks);
+    setSelectedTruck(predefinedTrucks[1]);
+    setTripHistory([]);
+    setAuthorizedRoutes([]);
     setCompanyDrivers([]);
     setIsPasswordRecoveryMode(false);
     setView('auth');
@@ -1239,6 +1257,7 @@ export default function App() {
         <AuthScreen
           isPasswordRecoveryMode={isPasswordRecoveryMode}
           onPasswordRecoveryComplete={() => {
+            isPasswordRecoveryRef.current = false;
             setIsPasswordRecoveryMode(false);
             setView(currentUser ? 'select' : 'auth');
           }}
