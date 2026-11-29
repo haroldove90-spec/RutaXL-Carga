@@ -7,7 +7,7 @@ import {
   TruckProfile,
 } from '../types';
 import {
-  fetchHereTruckRoute,
+  fetchHereTruckRoutes,
   HERE_API_KEY,
   isHereApiConfigured,
 } from '../services/hereApi';
@@ -111,6 +111,41 @@ export const MEXICAN_DESTINATIONS: DestinationOption[] = [
   },
 ];
 
+function createOffsetPolyline(polyline: [number, number][], deltaLat: number, deltaLng: number): [number, number][] {
+  if (polyline.length <= 2) return polyline;
+  return polyline.map((pt, idx) => {
+    if (idx === 0 || idx === polyline.length - 1) return pt;
+    const bell = Math.sin((idx / (polyline.length - 1)) * Math.PI);
+    return [pt[0] + deltaLat * bell, pt[1] + deltaLng * bell];
+  });
+}
+
+function makeTollFreeVariant(
+  base: RouteResult,
+  routeLabel: string,
+  suffix: string
+): RouteResult {
+  const freePolyline = createOffsetPolyline(base.polyline, 0.045, 0.055);
+  return {
+    ...base,
+    id: `${base.id || base.destination.id}-${suffix}`,
+    routeLabel,
+    avoidTolls: true,
+    distanceKm: Math.round(base.distanceKm * 1.14),
+    durationMinutes: Math.round(base.durationMinutes * 1.24),
+    tollsCount: 0,
+    estimatedTollsMXN: 0,
+    tollPoints: [],
+    polyline: freePolyline,
+    highwaySummary: `Carretera Federal Libre · Sin casetas`,
+    maneuvers: base.maneuvers.map((m, idx) => ({
+      ...m,
+      id: `${m.id}-free-${idx}`,
+      subInstruction: idx === 0 ? 'Vía federal libre (sin plazas de cobro)' : m.subInstruction,
+    })),
+  };
+}
+
 /**
  * Ruteo de demostración (respaldo cuando VITE_HERE_API_KEY no está configurada o el usuario elige Modo Demo)
  */
@@ -118,11 +153,13 @@ export function simulatedRouting(
   origin: LatLng,
   destination: DestinationOption,
   truckProfile: TruckProfile,
-  originName = 'Tepotzotlán'
+  originName = 'Tepotzotlán',
+  avoidTolls = false
 ): RouteResult {
   const isFullConfiguration =
     truckProfile.id === 'trailer-full-9' ||
-    truckProfile.restrictedToETAndA ||
+    truckProfile.visualType === 'full' ||
+    Boolean(truckProfile.restrictedToETAndA) ||
     truckProfile.axles >= 9 ||
     truckProfile.weight >= 54 ||
     truckProfile.length >= 25;
@@ -131,8 +168,11 @@ export function simulatedRouting(
 
   if (isFullConfiguration && destination.requiresUrbanCDMX) {
     return {
+      id: `demo-blocked-${destination.id}`,
+      routeLabel: 'Ruta Restringida',
       safe: false,
       provider: 'demo',
+      avoidTolls,
       alertMessage:
         'RUTA NO SEGURA PARA FULL: Requiere permiso federal y ruta alterna obligatoria',
       alternateSuggestion:
@@ -184,6 +224,7 @@ export function simulatedRouting(
           distanceKm: 0,
           direction: 'left',
           exitLabel: 'Alerta NOM-012',
+          polylineOffset: 0,
         },
       ],
       highwaySummary: 'Restringido · Zona Urbana CDMX',
@@ -193,11 +234,16 @@ export function simulatedRouting(
   const axleMultiplier = Math.max(1, truckProfile.axles / 5);
   const weightSlowdown = truckProfile.weight > 40 ? 1.16 : truckProfile.weight > 25 ? 1.08 : 1.0;
 
+  let baseRoute: RouteResult;
+
   if (destination.id === 'cedis-queretaro') {
     const startsInTlalne = origin.lat < 19.6;
-    return {
+    baseRoute = {
+      id: `demo-qro-${avoidTolls ? 'free' : 'toll'}`,
+      routeLabel: 'Ruta 1 · Autopista 57D',
       safe: true,
       provider: 'demo',
+      avoidTolls: false,
       destination,
       originName,
       distanceKm: startsInTlalne ? 216 : 198,
@@ -255,6 +301,7 @@ export function simulatedRouting(
           distanceKm: 2.0,
           direction: 'left',
           exitLabel: 'Exit 57 · CDMX / Qro',
+          polylineOffset: 0,
         },
         {
           id: 'qro-2',
@@ -263,6 +310,7 @@ export function simulatedRouting(
           distanceKm: 18.0,
           direction: 'straight',
           exitLabel: 'MEX-57D Norte',
+          polylineOffset: 3,
         },
         {
           id: 'qro-3',
@@ -271,16 +319,18 @@ export function simulatedRouting(
           distanceKm: 4.5,
           direction: 'right',
           exitLabel: 'Salida 204 · CEDIS',
+          polylineOffset: 6,
         },
       ],
       highwaySummary: 'Autopista 57D · Corredor Federal ET',
     };
-  }
-
-  if (destination.id === 'puebla-vw') {
-    return {
+  } else if (destination.id === 'puebla-vw') {
+    baseRoute = {
+      id: `demo-pue-${avoidTolls ? 'free' : 'toll'}`,
+      routeLabel: 'Ruta 1 · Arco Norte',
       safe: true,
       provider: 'demo',
+      avoidTolls: false,
       destination,
       originName,
       distanceKm: 174,
@@ -328,6 +378,7 @@ export function simulatedRouting(
           distanceKm: 3.2,
           direction: 'right',
           exitLabel: 'CEM · Arco Norte',
+          polylineOffset: 0,
         },
         {
           id: 'pue-2',
@@ -336,16 +387,18 @@ export function simulatedRouting(
           distanceKm: 22.0,
           direction: 'merge',
           exitLabel: 'MEX-150D Sur',
+          polylineOffset: 4,
         },
       ],
       highwaySummary: 'Circuito Exterior + Arco Norte + MEX-150D',
     };
-  }
-
-  if (destination.id === 'toluca-2000') {
-    return {
+  } else if (destination.id === 'toluca-2000') {
+    baseRoute = {
+      id: `demo-tol-${avoidTolls ? 'free' : 'toll'}`,
+      routeLabel: 'Ruta 1 · Libramiento',
       safe: true,
       provider: 'demo',
+      avoidTolls: false,
       destination,
       originName,
       distanceKm: 86,
@@ -386,6 +439,7 @@ export function simulatedRouting(
           distanceKm: 1.8,
           direction: 'right',
           exitLabel: 'Salida Toluca / Naucalpan',
+          polylineOffset: 0,
         },
         {
           id: 'tol-2',
@@ -394,96 +448,181 @@ export function simulatedRouting(
           distanceKm: 14.0,
           direction: 'merge',
           exitLabel: 'Libramiento Toluca',
+          polylineOffset: 3,
         },
       ],
       highwaySummary: 'Chamapa-Lechería + Libramiento Bicentenario',
     };
+  } else {
+    baseRoute = {
+      id: `demo-gen-${destination.id}-${avoidTolls ? 'free' : 'toll'}`,
+      routeLabel: 'Ruta 1 · Recomendada',
+      safe: true,
+      provider: 'demo',
+      avoidTolls: false,
+      destination,
+      originName,
+      distanceKm: destination.requiresUrbanCDMX ? 46 : 31,
+      durationMinutes: Math.round((destination.requiresUrbanCDMX ? 78 : 49) * weightSlowdown),
+      tollsCount: 2,
+      estimatedTollsMXN: Math.round(295 * axleMultiplier),
+      polyline: [
+        originPoint,
+        [19.6712, -99.2124],
+        [19.6145, -99.1682],
+        [19.5698, -99.1615],
+        [destination.coords.lat, destination.coords.lng],
+      ],
+      avoidedRestrictions: [
+        {
+          id: 'circuito-interior-low',
+          title: 'Puente bajo evitado en Circuito Interior (Carriles Centrales)',
+          location: 'Desvío por lateral y Circuito Exterior',
+          limitLabel: `Gálibo máx. 3.85m (Tu unidad: ${truckProfile.height.toFixed(2)}m)`,
+          coords: { lat: 19.5415, lng: -99.2085 },
+          severity: 'warning',
+        },
+      ],
+      tollPoints: [
+        {
+          id: 'caseta-cem',
+          name: 'Caseta Circuito Exterior Mexiquense',
+          coords: { lat: 19.6145, lng: -99.1682 },
+          estimatedCostMXN: Math.round(165 * axleMultiplier),
+        },
+      ],
+      maneuvers: [
+        {
+          id: 'val-1',
+          instruction: 'Manténgase en carriles laterales de carga',
+          subInstruction: 'En 1.5 km: Desvío seguro hacia Circuito Exterior Mexiquense',
+          distanceKm: 1.5,
+          direction: 'right',
+          exitLabel: 'Lateral Carga · CEM',
+          polylineOffset: 0,
+        },
+        {
+          id: 'val-2',
+          instruction: `Continúe hacia ${destination.name}`,
+          subInstruction: 'Verifique horario de descarga y altura en puente peatonal',
+          distanceKm: 8.4,
+          direction: 'straight',
+          exitLabel: destination.highwayCode,
+          polylineOffset: 2,
+        },
+      ],
+      highwaySummary: destination.highwayCode,
+    };
   }
 
-  return {
-    safe: true,
-    provider: 'demo',
-    destination,
-    originName,
-    distanceKm: destination.requiresUrbanCDMX ? 46 : 31,
-    durationMinutes: Math.round((destination.requiresUrbanCDMX ? 78 : 49) * weightSlowdown),
-    tollsCount: 2,
-    estimatedTollsMXN: Math.round(295 * axleMultiplier),
-    polyline: [
-      originPoint,
-      [19.6712, -99.2124],
-      [19.6145, -99.1682],
-      [19.5698, -99.1615],
-      [destination.coords.lat, destination.coords.lng],
-    ],
-    avoidedRestrictions: [
-      {
-        id: 'circuito-interior-low',
-        title: 'Puente bajo evitado en Circuito Interior (Carriles Centrales)',
-        location: 'Desvío por lateral y Circuito Exterior',
-        limitLabel: `Gálibo máx. 3.85m (Tu unidad: ${truckProfile.height.toFixed(2)}m)`,
-        coords: { lat: 19.5415, lng: -99.2085 },
-        severity: 'warning',
-      },
-    ],
-    tollPoints: [
-      {
-        id: 'caseta-cem',
-        name: 'Caseta Circuito Exterior Mexiquense',
-        coords: { lat: 19.6145, lng: -99.1682 },
-        estimatedCostMXN: Math.round(165 * axleMultiplier),
-      },
-    ],
-    maneuvers: [
-      {
-        id: 'val-1',
-        instruction: 'Manténgase en carriles laterales de carga',
-        subInstruction: 'En 1.5 km: Desvío seguro hacia Circuito Exterior Mexiquense',
-        distanceKm: 1.5,
-        direction: 'right',
-        exitLabel: 'Lateral Carga · CEM',
-      },
-      {
-        id: 'val-2',
-        instruction: `Continúe hacia ${destination.name}`,
-        subInstruction: 'Verifique horario de descarga y altura en puente peatonal',
-        distanceKm: 8.4,
-        direction: 'straight',
-        exitLabel: destination.highwayCode,
-      },
-    ],
-    highwaySummary: destination.highwayCode,
-  };
+  if (truckProfile.hazmat) {
+    baseRoute = {
+      ...baseRoute,
+      avoidedRestrictions: [
+        {
+          id: 'hazmat-nom002',
+          title: 'Filtro HAZMAT (NOM-002): Túneles y zonas densas evitados',
+          location: destination.region,
+          limitLabel: 'Material peligroso · Libramiento perimetral',
+          coords: baseRoute.avoidedRestrictions[0]?.coords || destination.coords,
+          severity: 'warning',
+        },
+        ...baseRoute.avoidedRestrictions,
+      ],
+    };
+  }
+
+  if (avoidTolls) {
+    return makeTollFreeVariant(baseRoute, 'Ruta 1 · Sin casetas', 'free-primary');
+  }
+
+  return baseRoute;
 }
 
 /**
- * Motor principal de ruteo pesado:
+ * Devuelve hasta 2 rutas alternas en Modo Demo para comparar distancia, tiempo y casetas
+ */
+export function simulatedRoutingAlternatives(
+  origin: LatLng,
+  destination: DestinationOption,
+  truckProfile: TruckProfile,
+  originName = 'Tepotzotlán',
+  avoidTolls = false
+): RouteResult[] {
+  const primary = simulatedRouting(origin, destination, truckProfile, originName, avoidTolls);
+  if (!primary.safe) {
+    return [primary];
+  }
+
+  if (avoidTolls) {
+    const secondaryFree: RouteResult = {
+      ...primary,
+      id: `${primary.id}-alt2`,
+      routeLabel: 'Alterna 2 · Libramiento libre',
+      distanceKm: Math.round(primary.distanceKm * 1.07),
+      durationMinutes: Math.round(primary.durationMinutes * 1.09),
+      polyline: createOffsetPolyline(primary.polyline, -0.04, -0.045),
+    };
+    return [primary, secondaryFree];
+  }
+
+  const alternateFree = makeTollFreeVariant(primary, 'Alterna 2 · Sin casetas', 'alt-free');
+  return [primary, alternateFree];
+}
+
+export interface ComputeRouteOptions {
+  avoidTolls?: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * Motor principal de ruteo pesado (con soporte de rutas alternas, evitar casetas y AbortSignal):
  * - Si mode === 'here' y VITE_HERE_API_KEY está configurada, llama en vivo a HERE Routing API v8.
  * - Si falta la variable o falla la red, devuelve un respaldo seguro con el aviso correspondiente.
  */
-export async function computeTruckRoute(
+export async function computeTruckRoutes(
   origin: LatLng,
   destination: DestinationOption,
   truckProfile: TruckProfile,
   mode: RoutingMode,
-  originName = 'Tepotzotlán'
-): Promise<RouteResult> {
+  originName = 'Tepotzotlán',
+  options: ComputeRouteOptions = {}
+): Promise<RouteResult[]> {
+  const avoidTolls = Boolean(options.avoidTolls);
+
   if (mode === 'here' && isHereApiConfigured) {
     try {
-      return await fetchHereTruckRoute(origin, destination, truckProfile, originName);
+      return await fetchHereTruckRoutes(origin, destination, truckProfile, originName, {
+        avoidTolls,
+        alternatives: 2,
+        signal: options.signal,
+      });
     } catch (error) {
-      const fallback = simulatedRouting(origin, destination, truckProfile, originName);
-      return {
-        ...fallback,
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw error;
+      }
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw error;
+      }
+      const fallback = simulatedRoutingAlternatives(
+        origin,
+        destination,
+        truckProfile,
+        originName,
+        avoidTolls
+      );
+      fallback[0] = {
+        ...fallback[0],
         apiError:
           error instanceof Error
             ? error.message
             : 'No se pudo conectar con HERE Routing API v8. Mostrando respaldo local.',
       };
+      return fallback;
     }
   }
 
-  return simulatedRouting(origin, destination, truckProfile, originName);
+  return simulatedRoutingAlternatives(origin, destination, truckProfile, originName, avoidTolls);
 }
 
 /**

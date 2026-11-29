@@ -7,8 +7,10 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  Flame,
   Scale,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { AuthorizedRoute, TruckProfile } from '../types';
 import { TruckIllustration } from './TruckIllustration';
@@ -23,7 +25,9 @@ interface TruckSelectorProps {
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
     value: number
   ) => void;
+  onToggleHazmat: (enabled: boolean) => void;
   onSaveCustomTruck: (name: string) => void;
+  onDeleteCustomTruck: (truckId: string) => void;
   onLaunchAuthorizedRoute: (authRoute: AuthorizedRoute) => void;
   onConfirm: () => void;
 }
@@ -34,7 +38,9 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
   authorizedRoutes,
   onSelectPreset,
   onUpdateField,
+  onToggleHazmat,
   onSaveCustomTruck,
+  onDeleteCustomTruck,
   onLaunchAuthorizedRoute,
   onConfirm,
 }) => {
@@ -104,59 +110,74 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                 const isFullRestricted = Boolean(truck.restrictedToETAndA);
 
                 return (
-                  <button
-                    key={truck.id}
-                    type="button"
-                    onClick={() => onSelectPreset(truck)}
-                    aria-pressed={isSelected}
-                    className={`relative text-left rounded-2xl p-3.5 sm:p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-[0.985] min-h-[168px] sm:min-h-[188px] flex flex-col justify-between cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#1D2430] border-2 border-emerald-500 shadow-[0_0_0_1px_rgba(34,197,94,0.25),0_12px_28px_rgba(0,0,0,0.4)]'
-                        : 'bg-[#1A1E29] border border-slate-800 hover:border-slate-600'
-                    }`}
-                  >
-                    <div>
-                      <h2 className="text-sm sm:text-base font-semibold text-white leading-snug truncate">
-                        {truck.name}
-                      </h2>
-                      <p className="text-xs text-slate-400 mt-0.5 font-mono truncate">
-                        {truck.sctClass} · {truck.axles} ejes{truck.isCustom ? ' · Flotilla' : ''}
-                      </p>
-                    </div>
-
-                    <div className="my-2.5 flex items-center justify-center">
-                      <TruckIllustration
-                        type={truck.visualType}
-                        selected={isSelected}
-                        className="w-full max-w-[170px] h-12 sm:h-14"
-                      />
-                    </div>
-
-                    <div className="flex items-end justify-between gap-2 pt-1">
-                      <div className="space-y-1 text-xs sm:text-sm font-mono tabular-nums text-slate-200">
-                        <div className="flex items-center gap-1.5">
-                          <ArrowDownUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{truck.height.toFixed(2)}m alto</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Scale className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{truck.weight}t</span>
-                        </div>
+                  <div key={truck.id} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPreset(truck)}
+                      aria-pressed={isSelected}
+                      className={`w-full text-left rounded-2xl p-3.5 sm:p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-[0.985] min-h-[168px] sm:min-h-[188px] flex flex-col justify-between cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#1D2430] border-2 border-emerald-500 shadow-[0_0_0_1px_rgba(34,197,94,0.25),0_12px_28px_rgba(0,0,0,0.4)]'
+                          : 'bg-[#1A1E29] border border-slate-800 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className={truck.isCustom ? 'pr-8' : ''}>
+                        <h2 className="text-sm sm:text-base font-semibold text-white leading-snug truncate">
+                          {truck.name}
+                        </h2>
+                        <p className="text-xs text-slate-400 mt-0.5 font-mono truncate">
+                          {truck.sctClass} · {truck.axles} ejes
+                          {truck.hazmat ? ' · HAZMAT' : truck.isCustom ? ' · Flotilla' : ''}
+                        </p>
                       </div>
 
-                      {isSelected ? (
-                        <CheckCircle2
-                          className="w-6 h-6 text-emerald-400 shrink-0"
-                          aria-label="Unidad seleccionada"
+                      <div className="my-2.5 flex items-center justify-center">
+                        <TruckIllustration
+                          type={truck.visualType}
+                          selected={isSelected}
+                          className="w-full max-w-[170px] h-12 sm:h-14"
                         />
-                      ) : isFullRestricted ? (
-                        <Ban
-                          className="w-5 h-5 text-orange-400 shrink-0"
-                          aria-label="Restringido a carreteras ET y A"
-                        />
-                      ) : null}
-                    </div>
-                  </button>
+                      </div>
+
+                      <div className="flex items-end justify-between gap-2 pt-1">
+                        <div className="space-y-1 text-xs sm:text-sm font-mono tabular-nums text-slate-200">
+                          <div className="flex items-center gap-1.5">
+                            <ArrowDownUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{truck.height.toFixed(2)}m alto</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Scale className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{truck.weight}t</span>
+                          </div>
+                        </div>
+
+                        {isSelected ? (
+                          <CheckCircle2
+                            className="w-6 h-6 text-emerald-400 shrink-0"
+                            aria-label="Unidad seleccionada"
+                          />
+                        ) : isFullRestricted ? (
+                          <Ban
+                            className="w-5 h-5 text-orange-400 shrink-0"
+                            aria-label="Restringido a carreteras ET y A"
+                          />
+                        ) : null}
+                      </div>
+                    </button>
+
+                    {/* Botón para eliminar unidades personalizadas de flotilla */}
+                    {truck.isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCustomTruck(truck.id)}
+                        aria-label={`Eliminar unidad ${truck.name}`}
+                        title="Eliminar unidad de flotilla"
+                        className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-[#11141C]/90 hover:bg-red-600/25 border border-slate-700 hover:border-red-500/50 text-slate-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -164,12 +185,12 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             {/* Nota normativa para la unidad seleccionada */}
             <div
               className={`rounded-xl p-3.5 border flex items-start gap-3 ${
-                selectedTruck.restrictedToETAndA
+                selectedTruck.restrictedToETAndA || selectedTruck.hazmat
                   ? 'bg-orange-500/10 border-orange-500/35 text-orange-200'
                   : 'bg-[#181C26] border-slate-800 text-slate-300'
               }`}
             >
-              {selectedTruck.restrictedToETAndA ? (
+              {selectedTruck.restrictedToETAndA || selectedTruck.hazmat ? (
                 <AlertTriangle className="w-5 h-5 text-orange-400 shrink-0 mt-0.5" />
               ) : (
                 <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
@@ -178,16 +199,20 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                 <p className="font-semibold text-white">
                   {selectedTruck.restrictedToETAndA
                     ? 'Restricción Federal NOM-012 (Doble Remolque)'
-                    : `Perfil Activo: ${selectedTruck.name}`}
+                    : selectedTruck.hazmat
+                      ? 'Carga Peligrosa Activa · NOM-002-SCT'
+                      : `Perfil Activo: ${selectedTruck.name}`}
                 </p>
                 <p className="text-slate-300 mt-0.5">
-                  {selectedTruck.restrictionNote ||
-                    'Se aplicarán filtros automáticos de altura, peso por eje y radios de giro.'}
+                  {selectedTruck.hazmat
+                    ? 'Se evitarán túneles con restricción de materiales peligrosos y zonas urbanas sensibles.'
+                    : selectedTruck.restrictionNote ||
+                      'Se aplicarán filtros automáticos de altura, peso por eje y radios de giro.'}
                 </p>
               </div>
             </div>
 
-            {/* Etapa 3: Rutas Autorizadas asignadas por el dueño de la flotilla */}
+            {/* Rutas Autorizadas asignadas por el dueño de la flotilla */}
             {authorizedRoutes.length > 0 && (
               <div className="bg-[#171B24] border border-slate-800/90 rounded-2xl p-4">
                 <div className="flex items-center justify-between mb-3">
@@ -228,7 +253,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
             )}
           </section>
 
-          {/* Columna derecha — Campos editables de dimensiones + Guardar en Flotilla + CTA */}
+          {/* Columna derecha — Campos editables de dimensiones + HAZMAT + Guardar en Flotilla + CTA */}
           <section
             className="lg:col-span-5 bg-[#171B24] border border-slate-800/90 rounded-2xl p-4 sm:p-5"
             aria-label="Ajuste de dimensiones de la unidad"
@@ -378,6 +403,42 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                   className="w-full h-13 px-3.5 pt-1 rounded-xl bg-[#11141C] border border-slate-700 text-white font-mono text-lg font-semibold tabular-nums focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-colors"
                 />
               </div>
+
+              {/* Selector táctil Carga Peligrosa (HAZMAT / NOM-002-SCT) */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedTruck.hazmat)}
+                onClick={() => onToggleHazmat(!selectedTruck.hazmat)}
+                className={`col-span-2 min-h-[56px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                  selectedTruck.hazmat
+                    ? 'bg-orange-500/15 border-orange-500/60 text-white'
+                    : 'bg-[#11141C] border-slate-700 hover:border-slate-500 text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Flame
+                    className={`w-5 h-5 shrink-0 ${
+                      selectedTruck.hazmat ? 'text-orange-400' : 'text-slate-400'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold leading-tight truncate">
+                      Carga Peligrosa (HAZMAT)
+                    </p>
+                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                      Evita túneles restringidos y zonas urbanas (NOM-002)
+                    </p>
+                  </div>
+                </div>
+                <div
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                    selectedTruck.hazmat ? 'bg-orange-500 justify-end' : 'bg-slate-700 justify-start'
+                  }`}
+                >
+                  <div className="w-5 h-5 rounded-full bg-white shadow" />
+                </div>
+              </button>
             </div>
 
             {/* Botón CTA en escritorio */}

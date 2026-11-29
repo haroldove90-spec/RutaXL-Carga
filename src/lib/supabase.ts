@@ -30,7 +30,6 @@ const STORAGE_KEYS = {
   routes: 'rutaxl_authorized_routes_v2',
 };
 
-// Datos iniciales de respaldo local cuando Supabase aún no está configurado
 export const SEED_ROAD_REPORTS: IncidentReport[] = [
   {
     id: 'rep-seed-1',
@@ -67,7 +66,12 @@ export const SEED_AUTHORIZED_ROUTES: AuthorizedRoute[] = [
     code: 'RT-57D-01',
     title: 'Tepotzotlán → CEDIS Querétaro',
     originId: 'tepotzotlan',
+    originName: 'Tepotzotlán (Caseta 57D)',
+    originCoords: { lat: 19.7136, lng: -99.2225 },
     destinationId: 'cedis-queretaro',
+    destinationName: 'CEDIS Querétaro (Autopista 57D)',
+    destinationCoords: { lat: 20.5888, lng: -100.3899 },
+    destinationRequiresUrbanCDMX: false,
     assignedTruckId: 'trailer-sencillo-53',
     assignedDriver: 'Carlos Hernández (Eco 204)',
     notes: 'Corredor federal ET autorizado. Caseta Tepotzotlán y Palmillas con IAVE.',
@@ -78,7 +82,12 @@ export const SEED_AUTHORIZED_ROUTES: AuthorizedRoute[] = [
     code: 'RT-150D-04',
     title: 'Tlalnepantla → Puebla FINSA (Arco Norte)',
     originId: 'tlalnepantla',
+    originName: 'Tlalnepantla (Zona Industrial)',
+    originCoords: { lat: 19.5409, lng: -99.1954 },
     destinationId: 'puebla-vw',
+    destinationName: 'Corredor Industrial Puebla (FINSA)',
+    destinationCoords: { lat: 19.1246, lng: -98.2581 },
+    destinationRequiresUrbanCDMX: false,
     assignedTruckId: 'trailer-full-9',
     assignedDriver: 'Miguel Ángel Torres (Full 09)',
     notes: 'Obligatorio Arco Norte para evitar cruce CDMX. Descarga ventana 14:00-18:00.',
@@ -89,7 +98,12 @@ export const SEED_AUTHORIZED_ROUTES: AuthorizedRoute[] = [
     code: 'RT-TOL-07',
     title: 'Tlalnepantla → Parque Toluca 2000',
     originId: 'tlalnepantla',
+    originName: 'Tlalnepantla (Zona Industrial)',
+    originCoords: { lat: 19.5409, lng: -99.1954 },
     destinationId: 'toluca-2000',
+    destinationName: 'Parque Industrial Toluca 2000',
+    destinationCoords: { lat: 19.3492, lng: -99.5663 },
+    destinationRequiresUrbanCDMX: false,
     assignedTruckId: 'torton-3',
     assignedDriver: 'Jorge Ramírez (Torton 12)',
     notes: 'Usar Chamapa-Lechería + Libramiento Bicentenario. Evitar libre La Marquesa.',
@@ -129,6 +143,7 @@ interface TruckProfileRow {
   sct_class: string;
   restricted_to_et_and_a: boolean;
   restriction_note?: string | null;
+  is_hazmat?: boolean;
   is_custom?: boolean;
   is_selected?: boolean;
 }
@@ -159,6 +174,7 @@ function mapRowToTruckProfile(row: TruckProfileRow): TruckProfile {
     restrictedToETAndA: Boolean(row.restricted_to_et_and_a),
     restrictionNote: row.restriction_note ?? undefined,
     companyName: row.company_name ?? undefined,
+    hazmat: Boolean(row.is_hazmat),
     isCustom: Boolean(row.is_custom),
   };
 }
@@ -178,6 +194,7 @@ function mapTruckProfileToRow(truck: TruckProfile, isSelected: boolean): TruckPr
     sct_class: truck.sctClass,
     restricted_to_et_and_a: Boolean(truck.restrictedToETAndA),
     restriction_note: truck.restrictionNote || null,
+    is_hazmat: Boolean(truck.hazmat),
     is_custom: Boolean(truck.isCustom),
     is_selected: isSelected,
   };
@@ -198,10 +215,6 @@ function mapRowToRoadReport(row: RoadReportRow): IncidentReport {
   };
 }
 
-/**
- * Carga perfiles de camión desde Supabase (`truck_profiles`) con respaldo local.
- * También devuelve el perfil seleccionado más reciente.
- */
 export async function fetchTruckProfiles(): Promise<{
   trucks: TruckProfile[];
   selectedTruck: TruckProfile;
@@ -218,7 +231,6 @@ export async function fetchTruckProfiles(): Promise<{
 
       if (!error && data && data.length > 0) {
         const rows = data as TruckProfileRow[];
-        // Combinar perfiles predefinidos con cambios guardados en Supabase
         const remoteById = new Map<string, TruckProfile>();
         rows.forEach((r) => remoteById.set(r.id, mapRowToTruckProfile(r)));
 
@@ -250,9 +262,6 @@ export async function fetchTruckProfiles(): Promise<{
   return { trucks: localTrucks, selectedTruck: selected };
 }
 
-/**
- * Guarda al crear, editar o seleccionar un perfil de camión en `truck_profiles` (Supabase + localStorage)
- */
 export async function upsertTruckProfile(
   truck: TruckProfile,
   markAsSelected = true
@@ -282,16 +291,27 @@ export async function upsertTruckProfile(
         .from('truck_profiles')
         .upsert(mapTruckProfileToRow(truck, markAsSelected), { onConflict: 'id' });
     } catch {
-      // Mantiene copia local si hay pérdida de conectividad
+      // Mantiene copia local si falla la red
     }
   }
 
   return truck;
 }
 
-/**
- * Carga reportes viales recientes desde Supabase (`road_reports`) con respaldo local
- */
+export async function deleteTruckProfile(truckId: string): Promise<void> {
+  const existing = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, predefinedTrucks);
+  const filtered = existing.filter((t) => t.id !== truckId);
+  writeLocal(STORAGE_KEYS.trucks, filtered);
+
+  if (supabase) {
+    try {
+      await supabase.from('truck_profiles').delete().eq('id', truckId);
+    } catch {
+      // Eliminado localmente
+    }
+  }
+}
+
 export async function fetchRoadReports(): Promise<IncidentReport[]> {
   if (supabase) {
     try {
@@ -315,9 +335,6 @@ export async function fetchRoadReports(): Promise<IncidentReport[]> {
   return readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
 }
 
-/**
- * Inserta un reporte vial ("Retén", "Accidente", "Cierre", "Puente Bajo", etc.) en `road_reports`
- */
 export async function insertRoadReport(report: IncidentReport): Promise<IncidentReport> {
   const existing = readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
   const updated = [report, ...existing.filter((r) => r.id !== report.id)];
@@ -352,10 +369,25 @@ export async function insertRoadReport(report: IncidentReport): Promise<Incident
 }
 
 /**
- * Suscripción en tiempo real a nuevos reportes en `road_reports` (Supabase Realtime)
+ * Marca un reporte comunitario como "Ya no está / Resuelto" eliminándolo de `road_reports`
  */
+export async function resolveRoadReport(reportId: string): Promise<void> {
+  const existing = readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
+  const filtered = existing.filter((r) => r.id !== reportId);
+  writeLocal(STORAGE_KEYS.reports, filtered);
+
+  if (supabase) {
+    try {
+      await supabase.from('road_reports').delete().eq('id', reportId);
+    } catch {
+      // Resuelto localmente
+    }
+  }
+}
+
 export function subscribeToRoadReports(
-  onNewReport: (report: IncidentReport) => void
+  onNewReport: (report: IncidentReport) => void,
+  onDeleteReport?: (reportId: string) => void
 ): () => void {
   if (!supabase) return () => {};
 
@@ -370,6 +402,16 @@ export function subscribeToRoadReports(
         }
       }
     )
+    .on(
+      'postgres_changes',
+      { event: 'DELETE', schema: 'public', table: 'road_reports' },
+      (payload) => {
+        const oldRow = payload.old as { id?: string } | undefined;
+        if (oldRow?.id && onDeleteReport) {
+          onDeleteReport(oldRow.id);
+        }
+      }
+    )
     .subscribe();
 
   return () => {
@@ -377,9 +419,6 @@ export function subscribeToRoadReports(
   };
 }
 
-/**
- * Carga y guarda rutas autorizadas asignadas por el dueño de la flotilla (`authorized_routes`)
- */
 export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
   if (supabase) {
     try {
@@ -393,7 +432,18 @@ export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
           code: row.code,
           title: row.title,
           originId: row.origin_id,
+          originName: row.origin_name ?? undefined,
+          originCoords:
+            typeof row.origin_lat === 'number' && typeof row.origin_lng === 'number'
+              ? { lat: row.origin_lat, lng: row.origin_lng }
+              : undefined,
           destinationId: row.destination_id,
+          destinationName: row.destination_name ?? undefined,
+          destinationCoords:
+            typeof row.destination_lat === 'number' && typeof row.destination_lng === 'number'
+              ? { lat: row.destination_lat, lng: row.destination_lng }
+              : undefined,
+          destinationRequiresUrbanCDMX: Boolean(row.destination_urban_cdmx),
           assignedTruckId: row.assigned_truck_id,
           assignedDriver: row.assigned_driver,
           notes: row.notes || '',
@@ -418,7 +468,14 @@ export async function saveAuthorizedRoute(route: AuthorizedRoute): Promise<Autho
         code: route.code,
         title: route.title,
         origin_id: route.originId,
+        origin_name: route.originName || null,
+        origin_lat: route.originCoords?.lat ?? null,
+        origin_lng: route.originCoords?.lng ?? null,
         destination_id: route.destinationId,
+        destination_name: route.destinationName || null,
+        destination_lat: route.destinationCoords?.lat ?? null,
+        destination_lng: route.destinationCoords?.lng ?? null,
+        destination_urban_cdmx: Boolean(route.destinationRequiresUrbanCDMX),
         assigned_truck_id: route.assignedTruckId,
         assigned_driver: route.assignedDriver,
         notes: route.notes,

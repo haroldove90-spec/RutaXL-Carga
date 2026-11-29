@@ -2,11 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   CircleDot,
   ClipboardList,
+  Coins,
+  Flame,
   Info,
   Loader2,
   MapPin,
@@ -35,7 +38,11 @@ import {
   MEXICAN_DESTINATIONS,
   MEXICAN_ORIGINS,
 } from '../utils/routing';
-import { HerePlaceSuggestion, searchHerePlaces } from '../services/hereApi';
+import {
+  getHereTruckMetadata,
+  HerePlaceSuggestion,
+  searchHerePlaces,
+} from '../services/hereApi';
 import { LeafletMap } from './LeafletMap';
 
 interface MapViewProps {
@@ -47,16 +54,22 @@ interface MapViewProps {
   gpsNotice: string | null;
   selectedDestination: DestinationOption;
   route: RouteResult;
+  routes: RouteResult[];
+  selectedRouteIndex: number;
+  avoidTolls: boolean;
   routingMode: RoutingMode;
   isCalculatingRoute: boolean;
   incidents: IncidentReport[];
   authorizedRoutes: AuthorizedRoute[];
   voiceEnabled: boolean;
   onChangeRoutingMode: (mode: RoutingMode) => void;
+  onToggleAvoidTolls: () => void;
+  onSelectRouteIndex: (index: number) => void;
   onSelectOrigin: (orig: OriginOption) => void;
   onSelectDestination: (dest: DestinationOption) => void;
   onLaunchAuthorizedRoute: (authRoute: AuthorizedRoute) => void;
   onAuthorizeCurrentRoute: (driverName: string) => void;
+  onResolveIncident: (incidentId: string) => void;
   onToggleVoice: () => void;
   onReplayVoice: () => void;
   onBackToUnit: () => void;
@@ -73,16 +86,22 @@ export const MapView: React.FC<MapViewProps> = ({
   gpsNotice,
   selectedDestination,
   route,
+  routes,
+  selectedRouteIndex,
+  avoidTolls,
   routingMode,
   isCalculatingRoute,
   incidents,
   authorizedRoutes,
   voiceEnabled,
   onChangeRoutingMode,
+  onToggleAvoidTolls,
+  onSelectRouteIndex,
   onSelectOrigin,
   onSelectDestination,
   onLaunchAuthorizedRoute,
   onAuthorizeCurrentRoute,
+  onResolveIncident,
   onToggleVoice,
   onReplayVoice,
   onBackToUnit,
@@ -105,6 +124,7 @@ export const MapView: React.FC<MapViewProps> = ({
   const [showManeuversPreview, setShowManeuversPreview] = useState(false);
 
   const activeQuery = activeField === 'origin' ? originQuery : destinationQuery;
+  const hereMeta = useMemo(() => getHereTruckMetadata(truck), [truck]);
 
   // Búsqueda real con HERE Autosuggest / Geocoding API v1 (con debounce de 320ms)
   useEffect(() => {
@@ -209,7 +229,7 @@ export const MapView: React.FC<MapViewProps> = ({
 
   return (
     <div className="relative h-[100dvh] w-full bg-[#11131A] overflow-hidden flex flex-col">
-      {/* Barra superior flotante: Origen / Destino con HERE Autosuggest + Modo Demo/HERE */}
+      {/* Barra superior flotante: Origen / Destino con HERE Autosuggest + Modo Demo/HERE + Evitar casetas */}
       <header className="absolute top-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none">
         <div className="max-w-xl lg:max-w-md pointer-events-auto space-y-2">
           <div className="bg-[#181C27]/95 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2.5 shadow-2xl space-y-2">
@@ -362,21 +382,44 @@ export const MapView: React.FC<MapViewProps> = ({
               </div>
             </div>
 
-            {/* Nota discreta si falta VITE_HERE_API_KEY */}
-            {!hasHereApiKey && (
-              <div className="flex items-center justify-between gap-2 px-1 pt-0.5 text-[11px] text-slate-400">
-                <span className="truncate">
-                  Configura <span className="font-mono text-slate-200">VITE_HERE_API_KEY</span> para búsquedas y rutas HERE reales.
-                </span>
+            {/* Opciones rápidas de ruteo pesado: Evitar casetas + indicador HAZMAT activo */}
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={avoidTolls}
+                onClick={onToggleAvoidTolls}
+                className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  avoidTolls
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                    : 'bg-[#11141C] border-slate-800 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5 shrink-0" />
+                <span>{avoidTolls ? 'Evitando casetas' : 'Evitar casetas'}</span>
+              </button>
+
+              {truck.hazmat && (
+                <button
+                  type="button"
+                  onClick={onBackToUnit}
+                  className="min-h-[36px] px-2.5 rounded-xl bg-orange-500/15 border border-orange-500/40 text-orange-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Flame className="w-3.5 h-3.5 shrink-0" />
+                  <span>HAZMAT Activo</span>
+                </button>
+              )}
+
+              {!hasHereApiKey && !truck.hazmat && (
                 <button
                   type="button"
                   onClick={() => setShowHereConfigModal(true)}
-                  className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  className="text-sky-400 hover:text-sky-300 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ml-auto"
                 >
-                  Cómo activar
+                  Activar HERE Key
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* Lista desplegable unificada: Resultados HERE Autosuggest en vivo + Corredores frecuentes */}
@@ -570,24 +613,58 @@ export const MapView: React.FC<MapViewProps> = ({
       </header>
 
       {/* Contenedor del mapa */}
-      <div className="relative flex-1 min-h-[66vh] w-full">
+      <div className="relative flex-1 min-h-[64vh] w-full">
         <LeafletMap
           center={origin}
           liveGpsCoords={liveGpsCoords}
           gpsSource={gpsSource}
           route={route}
+          alternateRoutes={routes}
+          activeRouteIndex={selectedRouteIndex}
+          onSelectRouteIndex={onSelectRouteIndex}
           incidents={incidents}
           isNavigating={false}
           onRecenter={onRecenterGps}
         />
       </div>
 
-      {/* Panel inferior de resumen de ruta, avisos y maniobras */}
+      {/* Panel inferior de resumen de ruta, selector de rutas alternas, avisos y maniobras */}
       <section
         aria-label="Resumen de ruta segura"
-        className="relative lg:absolute lg:bottom-5 lg:left-4 lg:w-[430px] z-[480] bg-[#181C27]/98 backdrop-blur-md border-t lg:border border-slate-700/80 lg:rounded-2xl px-4 pt-3 pb-5 shadow-2xl"
+        className="relative lg:absolute lg:bottom-5 lg:left-4 lg:w-[440px] z-[480] bg-[#181C27]/98 backdrop-blur-md border-t lg:border border-slate-700/80 lg:rounded-2xl px-4 pt-3 pb-5 shadow-2xl"
       >
         <div className="w-10 h-1 bg-slate-700 rounded-full mx-auto mb-3 lg:hidden" />
+
+        {/* Pestañas de comparación de rutas alternas (HERE alternatives=2 / Demo) */}
+        {routes.length > 1 && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 mb-3">
+            {routes.map((opt, idx) => {
+              const isSelected = idx === selectedRouteIndex;
+              return (
+                <button
+                  key={opt.id || idx}
+                  type="button"
+                  onClick={() => onSelectRouteIndex(idx)}
+                  className={`rounded-xl px-2.5 py-2 text-left border transition-colors cursor-pointer min-h-[52px] ${
+                    isSelected
+                      ? 'bg-emerald-500/15 border-emerald-500 text-white'
+                      : 'bg-[#11141C] border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold truncate">
+                    {opt.routeLabel || `Ruta ${idx + 1}`}
+                  </p>
+                  <p className="text-xs font-mono tabular-nums font-bold text-white mt-0.5 truncate">
+                    {formatDuration(opt.durationMinutes)} · {opt.distanceKm} km
+                  </p>
+                  <p className="text-[10px] font-mono tabular-nums text-slate-400 truncate">
+                    {opt.tollsCount > 0 ? `$${opt.estimatedTollsMXN} MXN` : 'Sin casetas'}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -745,7 +822,10 @@ export const MapView: React.FC<MapViewProps> = ({
               {/* Parámetros reales de la unidad actual que se envían a router.hereapi.com/v8/routes */}
               <div className="rounded-xl bg-[#11141C] border border-slate-800 p-3 font-mono text-[11px] text-slate-300 space-y-1">
                 <p className="text-sky-400 font-semibold">Parámetros enviados para {truck.shortName}:</p>
-                <p>transportMode=truck · lang=es-MX</p>
+                <p>transportMode=truck · lang=es-MX · alternatives=2</p>
+                <p>
+                  truck[type]={hereMeta.truckType} · truck[trailerCount]={hereMeta.trailerCount}
+                </p>
                 <p>
                   truck[height]={Math.round(truck.height * 100)} cm · truck[width]=
                   {Math.round(truck.width * 100)} cm
@@ -755,6 +835,14 @@ export const MapView: React.FC<MapViewProps> = ({
                   {Math.round(truck.weight * 1000)} kg
                 </p>
                 <p>truck[axleCount]={Math.max(2, Math.round(truck.axles))}</p>
+                {hereMeta.hazardousGoods && (
+                  <p className="text-orange-300">
+                    truck[shippedHazardousGoods]={hereMeta.hazardousGoods}
+                  </p>
+                )}
+                {avoidTolls && (
+                  <p className="text-amber-300">avoid[features]=tollRoad</p>
+                )}
               </div>
             </div>
 
@@ -882,13 +970,23 @@ export const MapView: React.FC<MapViewProps> = ({
                   {incidents.map((inc) => (
                     <div
                       key={inc.id}
-                      className="p-3.5 rounded-xl bg-[#1F2534] border border-slate-800 space-y-1"
+                      className="p-3.5 rounded-xl bg-[#1F2534] border border-slate-800 space-y-2"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-bold text-white">{inc.label}</span>
-                        <span className="text-xs font-mono text-slate-400">
-                          {inc.reportedBy || 'Operador'} · {inc.timestamp}
-                        </span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-sm font-bold text-white block">{inc.label}</span>
+                          <span className="text-xs font-mono text-slate-400">
+                            {inc.reportedBy || 'Operador'} · {inc.timestamp}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onResolveIncident(inc.id)}
+                          className="min-h-[36px] px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Ya no está</span>
+                        </button>
                       </div>
                       <p className="text-xs text-slate-300 leading-relaxed">
                         {inc.comment || 'Incidencia reportada en carretera.'}

@@ -25,6 +25,34 @@ export interface HerePlaceSuggestion {
   isUrbanCDMX: boolean;
 }
 
+export interface HereTruckMetadata {
+  truckType: 'tractor' | 'straight';
+  trailerCount: number;
+  hazardousGoods: string | null;
+}
+
+export function getHereTruckMetadata(truckProfile: TruckProfile): HereTruckMetadata {
+  const isFull =
+    truckProfile.id === 'trailer-full-9' ||
+    truckProfile.visualType === 'full' ||
+    Boolean(truckProfile.restrictedToETAndA) ||
+    truckProfile.axles >= 9 ||
+    truckProfile.length >= 25;
+
+  const isTractor =
+    isFull ||
+    truckProfile.visualType === 'sencillo' ||
+    truckProfile.axles >= 5;
+
+  const trailerCount = isFull ? 2 : isTractor ? 1 : 0;
+
+  return {
+    truckType: isTractor ? 'tractor' : 'straight',
+    trailerCount,
+    hazardousGoods: truckProfile.hazmat ? 'flammable,harmfulToWater,other' : null,
+  };
+}
+
 // Tabla oficial RFC HERE Flexible Polyline
 const DECODING_TABLE = [
   62, -1, -1, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1, -1,
@@ -229,28 +257,54 @@ export async function reverseGeocodeHere(coords: LatLng): Promise<string | null>
   }
 }
 
+export interface HereRoutingOptions {
+  avoidTolls?: boolean;
+  alternatives?: number;
+  signal?: AbortSignal;
+}
+
 /**
  * Construye los parámetros exactos de camión que se envían a HERE Routing API v8
  */
 export function buildHereTruckQueryParams(
   origin: LatLng,
   destination: LatLng,
-  truckProfile: TruckProfile
+  truckProfile: TruckProfile,
+  options: HereRoutingOptions = {}
 ): URLSearchParams {
-  return new URLSearchParams({
+  const meta = getHereTruckMetadata(truckProfile);
+  const alternatives = typeof options.alternatives === 'number' ? options.alternatives : 2;
+
+  const params = new URLSearchParams({
     transportMode: 'truck',
     origin: `${origin.lat.toFixed(6)},${origin.lng.toFixed(6)}`,
     destination: `${destination.lat.toFixed(6)},${destination.lng.toFixed(6)}`,
-    'truck[height]': String(Math.round(truckProfile.height * 100)),      // centímetros
-    'truck[width]': String(Math.round(truckProfile.width * 100)),        // centímetros
-    'truck[length]': String(Math.round(truckProfile.length * 100)),      // centímetros
-    'truck[grossWeight]': String(Math.round(truckProfile.weight * 1000)),// kilogramos
+    'truck[type]': meta.truckType,
+    'truck[trailerCount]': String(meta.trailerCount),
+    'truck[height]': String(Math.round(truckProfile.height * 100)),       // centímetros
+    'truck[width]': String(Math.round(truckProfile.width * 100)),         // centímetros
+    'truck[length]': String(Math.round(truckProfile.length * 100)),       // centímetros
+    'truck[grossWeight]': String(Math.round(truckProfile.weight * 1000)), // kilogramos
     'truck[axleCount]': String(Math.max(2, Math.round(truckProfile.axles))),
     return: 'polyline,summary,actions,instructions,tolls',
     currency: 'MXN',
     lang: 'es-MX',
     apiKey: HERE_API_KEY,
   });
+
+  if (meta.hazardousGoods) {
+    params.set('truck[shippedHazardousGoods]', meta.hazardousGoods);
+  }
+
+  if (alternatives > 0) {
+    params.set('alternatives', String(Math.min(2, alternatives)));
+  }
+
+  if (options.avoidTolls) {
+    params.set('avoid[features]', 'tollRoad');
+  }
+
+  return params;
 }
 
 interface HereRouteAction {
@@ -286,6 +340,14 @@ interface HereRouteToll {
   }[];
 }
 
+interface HereRouteSection {
+  polyline?: string;
+  summary?: { length?: number; duration?: number };
+  actions?: HereRouteAction[];
+  tolls?: HereRouteToll[];
+  notices?: HereRouteNotice[];
+}
+
 function mapActionDirection(action?: string, direction?: string): ManeuverStep['direction'] {
   const dir = (direction || '').toLowerCase();
   const act = (action || '').toLowerCase();
@@ -311,7 +373,8 @@ function translateHereNotice(notice: HereRouteNotice): { title: string; severity
     code.includes('weight') ||
     code.includes('turn') ||
     code.includes('tunnel') ||
-    code.includes('truck')
+    code.includes('truck') ||
+    code.includes('hazardous')
   ) {
     return {
       title: rawTitle,
@@ -324,54 +387,19 @@ function translateHereNotice(notice: HereRouteNotice): { title: string; severity
   };
 }
 
-/**
- * Llama a HERE Routing API v8 real para camiones pesados:
- * https://router.hereapi.com/v8/routes?transportMode=truck
- */
-export async function fetchHereTruckRoute(
-  origin: LatLng,
+function parseHereSectionToRouteResult(
+  section: HereRouteSection,
+  rootNotices: HereRouteNotice[],
+  routeIdx: number,
   destination: DestinationOption,
   truckProfile: TruckProfile,
-  originName: string
-): Promise<RouteResult> {
-  const params = buildHereTruckQueryParams(origin, destination.coords, truckProfile);
-  const url = `https://router.hereapi.com/v8/routes?${params.toString()}`;
-
-  const response = await fetch(url);
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const errBody = (await response.json()) as { title?: string; cause?: string };
-      detail = errBody.title || errBody.cause || detail;
-    } catch {
-      // mantener código HTTP
-    }
-    throw new Error(`HERE Routing v8: ${detail}`);
-  }
-
-  const data = (await response.json()) as {
-    routes?: {
-      sections?: {
-        polyline?: string;
-        summary?: { length?: number; duration?: number };
-        actions?: HereRouteAction[];
-        tolls?: HereRouteToll[];
-        notices?: HereRouteNotice[];
-      }[];
-    }[];
-    notices?: HereRouteNotice[];
-  };
-
-  const section = data?.routes?.[0]?.sections?.[0];
-  if (!section?.polyline) {
-    const rootNotice = data?.notices?.[0]?.title;
-    throw new Error(rootNotice || 'HERE no encontró una ruta transitable para estas dimensiones.');
-  }
+  originName: string,
+  avoidTolls: boolean
+): RouteResult | null {
+  if (!section?.polyline) return null;
 
   const decodedPolyline = decodeHereFlexiblePolyline(section.polyline);
-  if (decodedPolyline.length < 2) {
-    throw new Error('La polilínea devuelta por HERE está vacía.');
-  }
+  if (decodedPolyline.length < 2) return null;
 
   const distanceKm = Math.max(1, Math.round((section.summary?.length || 0) / 1000));
   const durationMinutes = Math.max(1, Math.round((section.summary?.duration || 0) / 60));
@@ -389,7 +417,7 @@ export async function fetchHereTruckRoute(
     const loc = toll.tollCollectionLocations?.[0];
     if (loc?.location) {
       tollPoints.push({
-        id: `here-toll-${idx}`,
+        id: `here-toll-${routeIdx}-${idx}`,
         name: loc.name || toll.tollSystem || `Caseta #${idx + 1}`,
         coords: { lat: loc.location.lat, lng: loc.location.lng },
         estimatedCostMXN: cost,
@@ -416,7 +444,7 @@ export async function fetchHereTruckRoute(
         : roadNumber || roadName || 'HERE Truck v8';
 
       return {
-        id: `here-act-${idx}`,
+        id: `here-act-${routeIdx}-${idx}`,
         instruction: act.instruction || 'Continúe por la vía',
         subInstruction:
           km > 0
@@ -430,7 +458,7 @@ export async function fetchHereTruckRoute(
     });
 
   // Extraer avisos y restricciones detectadas por HERE Routing API v8
-  const combinedNotices = [...(data.notices || []), ...(section.notices || [])];
+  const combinedNotices = [...rootNotices, ...(section.notices || [])];
   const hereNotices: HereNoticeItem[] = combinedNotices.map((n) => {
     const translated = translateHereNotice(n);
     return {
@@ -445,7 +473,8 @@ export async function fetchHereTruckRoute(
   // Regla adicional NOM-012 México para Tráiler Full en zona urbana CDMX
   const isFullConfiguration =
     truckProfile.id === 'trailer-full-9' ||
-    truckProfile.restrictedToETAndA ||
+    truckProfile.visualType === 'full' ||
+    Boolean(truckProfile.restrictedToETAndA) ||
     truckProfile.axles >= 9 ||
     truckProfile.weight >= 54 ||
     truckProfile.length >= 25;
@@ -459,7 +488,7 @@ export async function fetchHereTruckRoute(
     .filter((n) => n.severity !== 'info')
     .slice(0, 4)
     .map((n, idx) => ({
-      id: `here-notice-${idx}`,
+      id: `here-notice-${routeIdx}-${idx}`,
       title: n.title,
       location: `${destination.name}`,
       limitLabel: `Código HERE: ${n.code}`,
@@ -468,9 +497,10 @@ export async function fetchHereTruckRoute(
     }));
 
   if (avoidedRestrictions.length === 0) {
+    const hazmatTag = truckProfile.hazmat ? ' · HAZMAT (NOM-002)' : '';
     avoidedRestrictions.push({
-      id: 'here-compliant',
-      title: `Ruta verificada por HERE para ${truckProfile.height.toFixed(2)}m alto y ${truckProfile.weight}t`,
+      id: `here-compliant-${routeIdx}`,
+      title: `Ruta verificada por HERE para ${truckProfile.height.toFixed(2)}m alto y ${truckProfile.weight}t${hazmatTag}`,
       location: destination.region || 'Red Carretera México',
       limitLabel: `${truckProfile.length}m largo · ${truckProfile.axles} ejes`,
       coords: { lat: midpoint[0], lng: midpoint[1] },
@@ -490,12 +520,22 @@ export async function fetchHereTruckRoute(
     const criticalTitle = hereNotices.find((n) => n.severity === 'critical')?.title;
     alertMessage = `RESTRICCIÓN DETECTADA POR HERE: ${criticalTitle}`;
     alternateSuggestion =
-      'Verifique altura, peso bruto o ejes de su unidad antes de ingresar a este tramo.';
+      'Verifique altura, peso bruto, ejes o restricciones HAZMAT antes de ingresar a este tramo.';
   }
 
+  const routeLabel =
+    routeIdx === 0
+      ? avoidTolls
+        ? 'Ruta 1 · Sin casetas'
+        : 'Ruta 1 · Recomendada'
+      : `Alterna ${routeIdx + 1}`;
+
   return {
+    id: `here-v8-${routeIdx}-${distanceKm}-${durationMinutes}-${avoidTolls ? 'free' : 'toll'}`,
+    routeLabel,
     safe,
     provider: 'here-v8',
+    avoidTolls,
     alertMessage,
     alternateSuggestion,
     hereNotices,
@@ -513,14 +553,90 @@ export async function fetchHereTruckRoute(
         ? maneuvers
         : [
             {
-              id: 'here-default-step',
+              id: `here-default-step-${routeIdx}`,
               instruction: `Siga la ruta hacia ${destination.name}`,
               subInstruction: `Distancia total ${distanceKm} km · HERE Routing API v8`,
               distanceKm,
               direction: 'straight',
               exitLabel: 'HERE v8',
+              polylineOffset: 0,
             },
           ],
     highwaySummary: `${destination.highwayCode || 'México'} · HERE Routing v8`,
   };
+}
+
+/**
+ * Llama a HERE Routing API v8 real para camiones pesados devolviendo hasta 3 rutas alternas:
+ * https://router.hereapi.com/v8/routes?transportMode=truck&alternatives=2
+ */
+export async function fetchHereTruckRoutes(
+  origin: LatLng,
+  destination: DestinationOption,
+  truckProfile: TruckProfile,
+  originName: string,
+  options: HereRoutingOptions = {}
+): Promise<RouteResult[]> {
+  const params = buildHereTruckQueryParams(origin, destination.coords, truckProfile, options);
+  const url = `https://router.hereapi.com/v8/routes?${params.toString()}`;
+
+  const response = await fetch(url, { signal: options.signal });
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const errBody = (await response.json()) as { title?: string; cause?: string };
+      detail = errBody.title || errBody.cause || detail;
+    } catch {
+      // mantener código HTTP
+    }
+    throw new Error(`HERE Routing v8: ${detail}`);
+  }
+
+  const data = (await response.json()) as {
+    routes?: {
+      sections?: HereRouteSection[];
+    }[];
+    notices?: HereRouteNotice[];
+  };
+
+  const rawRoutes = Array.isArray(data?.routes) ? data.routes : [];
+  const rootNotices = Array.isArray(data?.notices) ? data.notices : [];
+
+  const parsed: RouteResult[] = rawRoutes
+    .slice(0, 3)
+    .map((r, idx) =>
+      r.sections?.[0]
+        ? parseHereSectionToRouteResult(
+            r.sections[0],
+            rootNotices,
+            idx,
+            destination,
+            truckProfile,
+            originName,
+            Boolean(options.avoidTolls)
+          )
+        : null
+    )
+    .filter((item): item is RouteResult => item !== null);
+
+  if (parsed.length === 0) {
+    const rootNotice = rootNotices[0]?.title;
+    throw new Error(rootNotice || 'HERE no encontró una ruta transitable para estas dimensiones.');
+  }
+
+  return parsed;
+}
+
+/**
+ * Compatibilidad para obtener únicamente la ruta principal de HERE v8
+ */
+export async function fetchHereTruckRoute(
+  origin: LatLng,
+  destination: DestinationOption,
+  truckProfile: TruckProfile,
+  originName: string,
+  options: HereRoutingOptions = {}
+): Promise<RouteResult> {
+  const routes = await fetchHereTruckRoutes(origin, destination, truckProfile, originName, options);
+  return routes[0];
 }

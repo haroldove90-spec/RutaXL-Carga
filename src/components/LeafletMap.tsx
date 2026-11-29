@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { LocateFixed } from 'lucide-react';
 import { IncidentReport, LatLng, RouteResult } from '../types';
@@ -9,6 +9,9 @@ interface LeafletMapProps {
   liveGpsCoords?: LatLng | null;
   gpsSource?: 'gps' | 'simulated';
   route: RouteResult | null;
+  alternateRoutes?: RouteResult[];
+  activeRouteIndex?: number;
+  onSelectRouteIndex?: (index: number) => void;
   incidents: IncidentReport[];
   isNavigating: boolean;
   truckProgressIndex?: number;
@@ -20,6 +23,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   liveGpsCoords = null,
   gpsSource = 'simulated',
   route,
+  alternateRoutes = [],
+  activeRouteIndex = 0,
+  onSelectRouteIndex,
   incidents,
   isNavigating,
   truckProgressIndex = 0,
@@ -27,7 +33,22 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const layerGroupRef = useRef<L.LayerGroup | null>(null);
+
+  // Capas separadas para evitar parpadeo: la ruta e incidencias no se redibujan cuando cambia el GPS
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
+  const incidentsLayerRef = useRef<L.LayerGroup | null>(null);
+  const truckLayerRef = useRef<L.LayerGroup | null>(null);
+
+  // Control de auto-seguimiento: si el operador arrastra el mapa, se pausa hasta tocar Recentrar
+  const [isFollowing, setIsFollowing] = useState(true);
+  const isFollowingRef = useRef(true);
+  const lastFittedRouteKeyRef = useRef<string>('');
+  const wasNavigatingRef = useRef<boolean>(false);
+
+  const setFollowingState = (next: boolean) => {
+    isFollowingRef.current = next;
+    setIsFollowing(next);
+  };
 
   // Inicializar mapa Leaflet usando HERE Map Tile API v3 (logistics.night) con respaldo oscuro de OpenStreetMap
   useEffect(() => {
@@ -72,23 +93,59 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       addOsmDarkFallback();
     }
 
-    layerGroupRef.current = L.layerGroup().addTo(map);
+    routeLayerRef.current = L.layerGroup().addTo(map);
+    incidentsLayerRef.current = L.layerGroup().addTo(map);
+    truckLayerRef.current = L.layerGroup().addTo(map);
+
+    map.on('dragstart', () => {
+      setFollowingState(false);
+    });
+
     mapRef.current = map;
 
     return () => {
       map.remove();
       mapRef.current = null;
-      layerGroupRef.current = null;
+      routeLayerRef.current = null;
+      incidentsLayerRef.current = null;
+      truckLayerRef.current = null;
     };
   }, []);
 
-  // Actualizar capas de ruta, marcadores de restricciones, casetas, incidencias y ubicación GPS en vivo
+  // Re-activar seguimiento al iniciar navegación
+  useEffect(() => {
+    if (isNavigating && !wasNavigatingRef.current) {
+      setFollowingState(true);
+    }
+    wasNavigatingRef.current = isNavigating;
+  }, [isNavigating]);
+
+  // CAPA 1: Ruta principal, rutas alternas clicables, casetas, restricciones evitadas y destino
   useEffect(() => {
     const map = mapRef.current;
-    const group = layerGroupRef.current;
+    const group = routeLayerRef.current;
     if (!map || !group) return;
 
     group.clearLayers();
+
+    // Dibujar primero rutas alternas inactivas detrás de la ruta seleccionada (solo en vista de mapa)
+    if (!isNavigating && alternateRoutes.length > 1) {
+      alternateRoutes.forEach((altRoute, idx) => {
+        if (idx === activeRouteIndex || !altRoute.polyline.length) return;
+        const altLine = L.polyline(altRoute.polyline, {
+          color: '#64748b',
+          weight: 5,
+          opacity: 0.65,
+          dashArray: '8 8',
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(group);
+
+        if (onSelectRouteIndex) {
+          altLine.on('click', () => onSelectRouteIndex(idx));
+        }
+      });
+    }
 
     if (route && route.polyline.length > 0) {
       const glowColor = !route.safe
@@ -119,19 +176,6 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         lineCap: 'round',
         lineJoin: 'round',
       }).addTo(group);
-
-      // En navegación activa, traza el tramo inmediato en verde brillante sobre cian
-      if (isNavigating && route.safe && route.polyline.length >= 2) {
-        const clampedIdx = Math.min(truckProgressIndex, route.polyline.length - 2);
-        const segmentEnd = Math.min(route.polyline.length, clampedIdx + 15);
-        const immediateSegment = route.polyline.slice(clampedIdx, segmentEnd);
-        L.polyline(immediateSegment, {
-          color: '#22c55e',
-          weight: 6,
-          opacity: 1,
-          lineCap: 'round',
-        }).addTo(group);
-      }
 
       // Marcadores de casetas
       route.tollPoints.forEach((toll) => {
@@ -174,11 +218,79 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       });
       L.marker(destCoords, { icon: destIcon }).addTo(group);
 
-      // Marcador de camión (si hay GPS real en navegación sin avance manual, usa GPS real; si avanza tramo, sigue polilínea)
-      const useLiveGpsMarker =
-        isNavigating && gpsSource === 'gps' && liveGpsCoords && truckProgressIndex === 0;
+      // Ajustar encuadre solo cuando cambia la ruta en vista de planificación
+      if (!isNavigating) {
+        const first = route.polyline[0];
+        const last = route.polyline[route.polyline.length - 1];
+        const routeSignature = `${route.id || ''}-${route.polyline.length}-${first[0].toFixed(4)},${first[1].toFixed(4)}-${last[0].toFixed(4)},${last[1].toFixed(4)}`;
+        if (lastFittedRouteKeyRef.current !== routeSignature) {
+          lastFittedRouteKeyRef.current = routeSignature;
+          const bounds = routeLine.getBounds();
+          map.fitBounds(bounds, {
+            paddingTopLeft: [40, 150],
+            paddingBottomRight: [40, 240],
+            maxZoom: 13,
+          });
+        }
+      }
+    }
+  }, [route, alternateRoutes, activeRouteIndex, isNavigating, onSelectRouteIndex]);
 
-      const truckPoint: [number, number] = useLiveGpsMarker
+  // CAPA 2: Reportes comunitarios en carretera (independiente del movimiento del camión)
+  useEffect(() => {
+    const group = incidentsLayerRef.current;
+    if (!group) return;
+
+    group.clearLayers();
+
+    incidents.forEach((inc) => {
+      const colorMap: Record<IncidentReport['type'], { bg: string; text: string }> = {
+        puente_bajo: { bg: '#f97316', text: '#111827' },
+        calle_estrecha: { bg: '#facc15', text: '#111827' },
+        bloqueo: { bg: '#ef4444', text: '#ffffff' },
+        paradero_seguro: { bg: '#22c55e', text: '#052e16' },
+        reten: { bg: '#eab308', text: '#111827' },
+        accidente: { bg: '#f59e0b', text: '#111827' },
+      };
+      const palette = colorMap[inc.type] || { bg: '#f97316', text: '#111827' };
+      const incIcon = L.divIcon({
+        html: `<div style="padding:4px 9px;border-radius:9999px;background:${palette.bg};color:${palette.text};font-size:11px;font-weight:800;white-space:nowrap;border:2px solid #111827;box-shadow:0 4px 12px rgba(0,0,0,0.55);">${inc.label}</div>`,
+        iconSize: [120, 28],
+        iconAnchor: [60, 14],
+      });
+      L.marker([inc.coords.lat, inc.coords.lng], { icon: incIcon })
+        .bindPopup(
+          `<div style="font-size:12px;line-height:1.4;"><strong>${inc.label}</strong><br/><span style="color:#cbd5e1;">${inc.comment || 'Reportado en cabina'}</span><br/><span style="color:#94a3b8;">${inc.reportedBy || 'Operador'} · ${inc.timestamp}</span></div>`
+        )
+        .addTo(group);
+    });
+  }, [incidents]);
+
+  // CAPA 3: Posición dinámica del camión, tramo inmediato en verde y punto GPS en vivo (sin parpadeo)
+  useEffect(() => {
+    const map = mapRef.current;
+    const group = truckLayerRef.current;
+    if (!map || !group) return;
+
+    group.clearLayers();
+
+    if (route && route.polyline.length > 0) {
+      // En navegación activa, traza el tramo inmediato en verde brillante sobre cian
+      if (isNavigating && route.safe && route.polyline.length >= 2) {
+        const clampedIdx = Math.min(truckProgressIndex, route.polyline.length - 2);
+        const segmentEnd = Math.min(route.polyline.length, clampedIdx + 15);
+        const immediateSegment = route.polyline.slice(clampedIdx, segmentEnd);
+        L.polyline(immediateSegment, {
+          color: '#22c55e',
+          weight: 6,
+          opacity: 1,
+          lineCap: 'round',
+        }).addTo(group);
+      }
+
+      const useLiveGpsMarker = isNavigating && gpsSource === 'gps' && Boolean(liveGpsCoords);
+
+      const truckPoint: [number, number] = useLiveGpsMarker && liveGpsCoords
         ? [liveGpsCoords.lat, liveGpsCoords.lng]
         : isNavigating
           ? route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)]
@@ -214,16 +326,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         }
       }
 
-      // Ajustar vista del mapa
-      if (isNavigating) {
-        map.setView(truckPoint, 15, { animate: true, duration: 0.5 });
-      } else {
-        const bounds = routeLine.getBounds();
-        map.fitBounds(bounds, {
-          paddingTopLeft: [40, 140],
-          paddingBottomRight: [40, 230],
-          maxZoom: 13,
-        });
+      if (isNavigating && isFollowingRef.current) {
+        const currentZoom = map.getZoom();
+        if (currentZoom < 14) {
+          map.setView(truckPoint, 15, { animate: true, duration: 0.45 });
+        } else {
+          map.panTo(truckPoint, { animate: true, duration: 0.45 });
+        }
       }
     } else {
       const gpsIcon = L.divIcon({
@@ -232,32 +341,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         iconAnchor: [10, 10],
       });
       L.marker([center.lat, center.lng], { icon: gpsIcon }).addTo(group);
-      map.setView([center.lat, center.lng], 13);
     }
-
-    // Marcadores de incidencias comunitarias reportadas por operadores
-    incidents.forEach((inc) => {
-      const colorMap: Record<IncidentReport['type'], { bg: string; text: string }> = {
-        puente_bajo: { bg: '#f97316', text: '#111827' },
-        calle_estrecha: { bg: '#facc15', text: '#111827' },
-        bloqueo: { bg: '#ef4444', text: '#ffffff' },
-        paradero_seguro: { bg: '#22c55e', text: '#052e16' },
-        reten: { bg: '#eab308', text: '#111827' },
-        accidente: { bg: '#f59e0b', text: '#111827' },
-      };
-      const palette = colorMap[inc.type] || { bg: '#f97316', text: '#111827' };
-      const incIcon = L.divIcon({
-        html: `<div style="padding:4px 9px;border-radius:9999px;background:${palette.bg};color:${palette.text};font-size:11px;font-weight:800;white-space:nowrap;border:2px solid #111827;box-shadow:0 4px 12px rgba(0,0,0,0.55);">${inc.label}</div>`,
-        iconSize: [120, 28],
-        iconAnchor: [60, 14],
-      });
-      L.marker([inc.coords.lat, inc.coords.lng], { icon: incIcon })
-        .bindPopup(
-          `<div style="font-size:12px;line-height:1.4;"><strong>${inc.label}</strong><br/><span style="color:#cbd5e1;">${inc.comment || 'Reportado en cabina'}</span><br/><span style="color:#94a3b8;">${inc.reportedBy || 'Operador'} · ${inc.timestamp}</span></div>`
-        )
-        .addTo(group);
-    });
-  }, [route, incidents, isNavigating, truckProgressIndex, center, liveGpsCoords, gpsSource]);
+  }, [route, isNavigating, truckProgressIndex, liveGpsCoords, gpsSource, center]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -267,6 +352,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   }, [isNavigating]);
 
   const handleRecenterClick = () => {
+    setFollowingState(true);
     if (mapRef.current) {
       if (gpsSource === 'gps' && liveGpsCoords) {
         mapRef.current.setView([liveGpsCoords.lat, liveGpsCoords.lng], isNavigating ? 16 : 14, {
@@ -286,14 +372,20 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     <div className="relative w-full h-full">
       <div ref={containerRef} className="w-full h-full z-0" />
 
-      {/* Botón flotante para recentrar GPS */}
+      {/* Botón flotante para recentrar GPS y reanudar seguimiento automático */}
       <button
         type="button"
         onClick={handleRecenterClick}
-        aria-label="Centrar en ubicación GPS actual"
-        className={`absolute right-4 z-[450] w-12 h-12 rounded-full bg-[#1C212E]/95 border border-slate-700 text-slate-100 hover:text-white hover:border-slate-500 flex items-center justify-center shadow-xl active:scale-95 transition-all cursor-pointer ${
-          isNavigating ? 'bottom-56 lg:bottom-8' : 'bottom-6'
-        }`}
+        aria-label={
+          isNavigating && !isFollowing
+            ? 'Reanudar seguimiento GPS'
+            : 'Centrar en ubicación GPS actual'
+        }
+        className={`absolute right-4 z-[450] w-12 h-12 rounded-full flex items-center justify-center shadow-xl active:scale-95 transition-all cursor-pointer ${
+          isNavigating && !isFollowing
+            ? 'bg-sky-600 border-2 border-sky-300 text-white'
+            : 'bg-[#1C212E]/95 border border-slate-700 text-slate-100 hover:text-white hover:border-slate-500'
+        } ${isNavigating ? 'bottom-56 lg:bottom-8' : 'bottom-6'}`}
       >
         <LocateFixed className="w-5 h-5" />
       </button>

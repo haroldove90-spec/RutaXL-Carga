@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertOctagon,
+  AlertTriangle,
   ArrowUp,
   CheckCircle2,
   Construction,
@@ -10,6 +11,7 @@ import {
   Minimize2,
   ParkingSquare,
   Plus,
+  RefreshCw,
   ShieldAlert,
   StepForward,
   TriangleAlert,
@@ -40,8 +42,11 @@ interface NavigationOverlayProps {
   remainingKm: number;
   remainingMinutes: number;
   voiceEnabled: boolean;
+  isOffRoute: boolean;
+  proximityAlert: string | null;
   onToggleVoice: () => void;
   onAdvanceStep: () => void;
+  onRecalculateFromGps: () => void;
   onRecenterGps: () => void;
   onExitNavigation: () => void;
   onSubmitIncident: (type: IncidentType, label: string, comment: string) => void;
@@ -98,6 +103,10 @@ const INCIDENT_OPTIONS: {
   },
 ];
 
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
+}
+
 export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   origin,
   liveGpsCoords,
@@ -110,8 +119,11 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   remainingKm,
   remainingMinutes,
   voiceEnabled,
+  isOffRoute,
+  proximityAlert,
   onToggleVoice,
   onAdvanceStep,
+  onRecalculateFromGps,
   onRecenterGps,
   onExitNavigation,
   onSubmitIncident,
@@ -120,6 +132,42 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   const [selectedIncidentType, setSelectedIncidentType] = useState<IncidentType>('puente_bajo');
   const [comment, setComment] = useState('');
   const [confirmationToast, setConfirmationToast] = useState<string | null>(null);
+
+  // Mantener la pantalla encendida en cabina durante navegación activa (Screen Wake Lock API)
+  useEffect(() => {
+    let sentinel: WakeLockSentinelLike | null = null;
+    let isCancelled = false;
+
+    const acquireWakeLock = async () => {
+      try {
+        const navWithWakeLock = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+        };
+        if (navWithWakeLock.wakeLock && !isCancelled) {
+          sentinel = await navWithWakeLock.wakeLock.request('screen');
+        }
+      } catch {
+        // Ignorar si el navegador o modo ahorro de energía no permite Wake Lock
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void acquireWakeLock();
+      }
+    };
+
+    void acquireWakeLock();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      isCancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (sentinel) {
+        void sentinel.release().catch(() => {});
+      }
+    };
+  }, []);
 
   const maneuverIndex = Math.min(maneuverStepIndex, Math.max(0, route.maneuvers.length - 1));
   const currentManeuver: ManeuverStep = route.maneuvers[maneuverIndex] || {
@@ -174,7 +222,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
       </div>
 
       {/* Indicador grande de próxima maniobra en la parte superior */}
-      <header className="absolute top-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none">
+      <header className="absolute top-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none space-y-2">
         <div className="max-w-xl mx-auto lg:mx-0 pointer-events-auto rounded-2xl overflow-hidden shadow-2xl border border-emerald-400/30">
           <div className="bg-[#1B8A52] px-4 py-3.5 sm:px-5 sm:py-4 flex items-center gap-3.5">
             {renderDirectionIcon(currentManeuver.direction)}
@@ -200,8 +248,45 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
           </div>
         </div>
 
+        {/* Banner de desvío / fuera de ruta con recálculo de un toque */}
+        {isOffRoute && (
+          <div
+            role="alert"
+            className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#2B1215]/95 backdrop-blur-md border-2 border-red-500 rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-red-100 leading-tight">Fuera de ruta</p>
+                <p className="text-xs text-red-200/85 truncate">
+                  Te alejaste del trazo seguro para tu unidad
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onRecalculateFromGps}
+              className="min-h-[44px] px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Recalcular</span>
+            </button>
+          </div>
+        )}
+
+        {/* Alerta de proximidad (< 1 km) de reporte comunitario o caseta */}
+        {proximityAlert && (
+          <div
+            role="status"
+            className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#2B1E0D]/95 backdrop-blur-md border border-orange-400/80 text-amber-100 rounded-2xl px-4 py-3 text-sm font-semibold flex items-center gap-2.5 shadow-2xl"
+          >
+            <TriangleAlert className="w-5 h-5 text-orange-400 shrink-0" />
+            <span className="leading-snug">{proximityAlert}</span>
+          </div>
+        )}
+
         {confirmationToast && (
-          <div className="mt-2.5 max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#171C28]/95 border border-emerald-500/60 text-emerald-200 rounded-xl px-4 py-2.5 text-sm font-medium flex items-center gap-2 shadow-xl">
+          <div className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#171C28]/95 border border-emerald-500/60 text-emerald-200 rounded-xl px-4 py-2.5 text-sm font-medium flex items-center gap-2 shadow-xl">
             <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
             <span>{confirmationToast}</span>
           </div>

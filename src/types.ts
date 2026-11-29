@@ -15,6 +15,7 @@ export interface TruckProfile {
   restrictionNote?: string;
   companyName?: string;
   isCustom?: boolean;
+  hazmat?: boolean; // Carga peligrosa (NOM-002-SCT / HERE shippedHazardousGoods)
 }
 
 export const predefinedTrucks: TruckProfile[] = [
@@ -30,6 +31,7 @@ export const predefinedTrucks: TruckProfile[] = [
     visualType: 'torton',
     sctClass: 'C3',
     restrictionNote: 'Apto para vías primarias y libramientos urbanos',
+    hazmat: false,
   },
   {
     id: 'trailer-sencillo-53',
@@ -43,6 +45,7 @@ export const predefinedTrucks: TruckProfile[] = [
     visualType: 'sencillo',
     sctClass: 'T3-S2',
     restrictionNote: 'Evita puentes menores a 4.3m y carriles centrales CDMX',
+    hazmat: false,
   },
   {
     id: 'trailer-full-9',
@@ -57,6 +60,7 @@ export const predefinedTrucks: TruckProfile[] = [
     restrictedToETAndA: true,
     sctClass: 'T3-S2-R4',
     restrictionNote: 'Solo permitido en carreteras federales tipo ET y A (NOM-012)',
+    hazmat: false,
   },
   {
     id: 'rabon-2',
@@ -70,6 +74,7 @@ export const predefinedTrucks: TruckProfile[] = [
     visualType: 'rabon',
     sctClass: 'C2',
     restrictionNote: 'Distribución urbana y corredores metropolitanos',
+    hazmat: false,
   },
 ];
 
@@ -134,8 +139,11 @@ export interface HereNoticeItem {
 }
 
 export interface RouteResult {
+  id?: string;
+  routeLabel?: string;
   safe: boolean;
   provider: 'demo' | 'here-v8';
+  avoidTolls?: boolean;
   alertMessage?: string;
   alternateSuggestion?: string;
   apiError?: string;
@@ -176,7 +184,12 @@ export interface AuthorizedRoute {
   code: string;
   title: string;
   originId: string;
+  originName?: string;
+  originCoords?: LatLng;
   destinationId: string;
+  destinationName?: string;
+  destinationCoords?: LatLng;
+  destinationRequiresUrbanCDMX?: boolean;
   assignedTruckId: string;
   assignedDriver: string;
   notes: string;
