@@ -1222,9 +1222,9 @@ export default function App() {
         <img
           src={SPLASH_LOGO_URL}
           alt="Ruta Pesada"
-          className="w-64 sm:w-72 h-auto object-contain select-none"
+          className="w-32 sm:w-36 h-auto object-contain select-none"
         />
-        <div className="mt-8 w-44 h-1 rounded-full bg-[#1A2C3A] overflow-hidden">
+        <div className="mt-5 w-28 h-1 rounded-full bg-[#1A2C3A] overflow-hidden">
           <div className="h-full w-2/3 rounded-full bg-[#7ED21B] animate-pulse" />
         </div>
       </div>
