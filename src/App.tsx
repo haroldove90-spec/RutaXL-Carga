@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppView,
   AuthorizedRoute,
@@ -22,12 +22,13 @@ import {
   speakSpanish,
 } from './utils/routing';
 import {
-  createCommunityReport,
   fetchAuthorizedRoutes,
-  fetchCommunityReports,
-  fetchFleetTrucks,
+  fetchRoadReports,
+  fetchTruckProfiles,
+  insertRoadReport,
   saveAuthorizedRoute,
-  saveCustomFleetTruck,
+  subscribeToRoadReports,
+  upsertTruckProfile,
 } from './lib/supabase';
 import { TruckSelector } from './components/TruckSelector';
 import { MapView } from './components/MapView';
@@ -40,11 +41,12 @@ const ROUTE_LOADED_VOICE_MESSAGE =
 export default function App() {
   const [view, setView] = useState<AppView>('select');
 
-  // Etapa 1 y 3: Catálogo de camiones predefinidos + flotilla guardada (Supabase / localStorage)
+  // Perfiles de camión sincronizados con Supabase (`truck_profiles`) y respaldo local
   const [trucks, setTrucks] = useState<TruckProfile[]>(predefinedTrucks);
   const [selectedTruck, setSelectedTruck] = useState<TruckProfile>(predefinedTrucks[1]);
+  const editSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Etapa 2: Origen/Destino + Modo Simulación Demo vs HERE Routing API v8
+  // Origen / Destino + HERE Routing API v8 o Modo Simulación / Demo
   const [gpsCoords, setGpsCoords] = useState<LatLng>(DEFAULT_ORIGIN);
   const [gpsSource, setGpsSource] = useState<'gps' | 'simulated'>('simulated');
   const [selectedOrigin, setSelectedOrigin] = useState<OriginOption>(MEXICAN_ORIGINS[0]);
@@ -59,30 +61,56 @@ export default function App() {
     : selectedOrigin.coords;
 
   const [route, setRoute] = useState<RouteResult>(() =>
-    simulatedRouting(DEFAULT_ORIGIN, MEXICAN_DESTINATIONS[0], predefinedTrucks[1], MEXICAN_ORIGINS[0].name)
+    simulatedRouting(
+      DEFAULT_ORIGIN,
+      MEXICAN_DESTINATIONS[0],
+      predefinedTrucks[1],
+      MEXICAN_ORIGINS[0].name
+    )
   );
 
-  // Etapa 3: Reportes comunitarios y rutas autorizadas por flotilla
+  // Reportes en carretera (`road_reports`) y rutas autorizadas (`authorized_routes`)
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [authorizedRoutes, setAuthorizedRoutes] = useState<AuthorizedRoute[]>([]);
 
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
+  const [maneuverStepIndex, setManeuverStepIndex] = useState<number>(0);
   const [truckProgressIndex, setTruckProgressIndex] = useState<number>(0);
   const [speedKmh, setSpeedKmh] = useState<number>(82);
 
-  // Cargar datos iniciales de flotilla, reportes comunitarios y rutas autorizadas
+  // Cargar `truck_profiles`, `road_reports` y `authorized_routes` desde Supabase (con respaldo local)
   useEffect(() => {
     let active = true;
-    Promise.all([fetchFleetTrucks(), fetchCommunityReports(), fetchAuthorizedRoutes()]).then(
-      ([loadedTrucks, loadedReports, loadedRoutes]) => {
+    Promise.all([fetchTruckProfiles(), fetchRoadReports(), fetchAuthorizedRoutes()]).then(
+      ([truckData, loadedReports, loadedRoutes]) => {
         if (!active) return;
-        setTrucks(loadedTrucks);
+        setTrucks(truckData.trucks);
+        setSelectedTruck(truckData.selectedTruck);
         setIncidents(loadedReports);
         setAuthorizedRoutes(loadedRoutes);
       }
     );
+
+    // Escuchar nuevos reportes en carretera en tiempo real desde Supabase
+    const unsubscribe = subscribeToRoadReports((incomingReport) => {
+      setIncidents((prev) => {
+        if (prev.some((r) => r.id === incomingReport.id)) return prev;
+        return [incomingReport, ...prev];
+      });
+    });
+
     return () => {
       active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Limpiar temporizador de guardado al desmontar
+  useEffect(() => {
+    return () => {
+      if (editSaveTimerRef.current) {
+        clearTimeout(editSaveTimerRef.current);
+      }
     };
   }, []);
 
@@ -185,34 +213,50 @@ export default function App() {
     [voiceEnabled]
   );
 
+  // Al seleccionar una unidad: guardar selección en Supabase (`truck_profiles`)
   const handleSelectPreset = (truck: TruckProfile) => {
-    setSelectedTruck({ ...truck });
+    const chosen = { ...truck };
+    setSelectedTruck(chosen);
+    void upsertTruckProfile(chosen, true);
   };
 
+  // Al editar medidas de una unidad: actualizar lista y guardar en Supabase (`truck_profiles`) con debounce
   const handleUpdateField = (
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
     value: number
   ) => {
-    setSelectedTruck((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
+    setSelectedTruck((prev) => {
+      const updated = { ...prev, [field]: value };
+      setTrucks((list) => list.map((t) => (t.id === updated.id ? updated : t)));
+
+      if (editSaveTimerRef.current) {
+        clearTimeout(editSaveTimerRef.current);
+      }
+      editSaveTimerRef.current = setTimeout(() => {
+        void upsertTruckProfile(updated, true);
+      }, 450);
+
+      return updated;
+    });
   };
 
+  // Al crear una nueva unidad personalizada: insertar en Supabase (`truck_profiles`)
   const handleSaveCustomTruck = async (name: string) => {
-    const saved = await saveCustomFleetTruck({
+    const created: TruckProfile = {
       ...selectedTruck,
       id: `custom-${Date.now()}`,
       name,
       shortName: name,
       companyName: 'Mi Flotilla',
       isCustom: true,
-    });
+    };
+    const saved = await upsertTruckProfile(created, true);
     setTrucks((prev) => [...prev, saved]);
     setSelectedTruck(saved);
   };
 
   const handleConfirmUnit = () => {
+    void upsertTruckProfile(selectedTruck, true);
     setView('map');
     recalculateRoute(
       activeOriginCoords,
@@ -251,6 +295,7 @@ export default function App() {
       MEXICAN_DESTINATIONS[0];
 
     setSelectedTruck(foundTruck);
+    void upsertTruckProfile(foundTruck, true);
     setSelectedOrigin(foundOrigin);
     setSelectedDestination(foundDest);
     setView('map');
@@ -275,8 +320,6 @@ export default function App() {
     setAuthorizedRoutes((prev) => [saved, ...prev]);
   };
 
-  const [maneuverStepIndex, setManeuverStepIndex] = useState<number>(0);
-
   const handleStartNavigation = () => {
     if (!route.safe) return;
     setManeuverStepIndex(0);
@@ -296,12 +339,17 @@ export default function App() {
       setManeuverStepIndex((prevStep) => {
         const nextStep = (prevStep + 1) % route.maneuvers.length;
         const maneuver = route.maneuvers[nextStep];
-        if (typeof maneuver?.polylineOffset === 'number' && maneuver.polylineOffset < route.polyline.length) {
+        if (
+          typeof maneuver?.polylineOffset === 'number' &&
+          maneuver.polylineOffset < route.polyline.length
+        ) {
           setTruckProgressIndex(maneuver.polylineOffset);
         } else {
           const scaledIdx = Math.min(
             route.polyline.length - 1,
-            Math.round((nextStep / Math.max(1, route.maneuvers.length - 1)) * (route.polyline.length - 1))
+            Math.round(
+              (nextStep / Math.max(1, route.maneuvers.length - 1)) * (route.polyline.length - 1)
+            )
           );
           setTruckProgressIndex(scaledIdx);
         }
@@ -329,6 +377,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [view, selectedTruck.weight]);
 
+  // Al enviar un reporte vial: insertar en Supabase (`road_reports`) con lat, lng, tipo, comentario y fecha/hora
   const handleSubmitIncident = async (type: IncidentType, label: string, comment: string) => {
     const currentPoint =
       route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)] || [
@@ -343,20 +392,23 @@ export default function App() {
       .padStart(2, '0')}`;
 
     const newIncident: IncidentReport = {
-      id: `inc-${Date.now()}`,
+      id: `rep-${Date.now()}`,
       type,
       label,
       comment,
       coords: { lat: currentPoint[0], lng: currentPoint[1] },
       timestamp,
-      reportedBy: `${selectedTruck.shortName}`,
+      reportedBy: selectedTruck.shortName,
     };
 
-    const saved = await createCommunityReport(newIncident);
-    setIncidents((prev) => [saved, ...prev]);
+    const saved = await insertRoadReport(newIncident);
+    setIncidents((prev) => {
+      if (prev.some((r) => r.id === saved.id)) return prev;
+      return [saved, ...prev];
+    });
 
     if (voiceEnabled) {
-      speakSpanish(`Reporte comunitario de ${label} guardado en el mapa.`, true);
+      speakSpanish(`Reporte de ${label} registrado en el mapa.`, true);
     }
   };
 

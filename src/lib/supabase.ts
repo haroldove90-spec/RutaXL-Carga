@@ -1,13 +1,16 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import {
   AuthorizedRoute,
   IncidentReport,
+  IncidentType,
   predefinedTrucks,
   TruckProfile,
 } from '../types';
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+export const SUPABASE_URL =
+  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+export const SUPABASE_ANON_KEY =
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
 
 export const isSupabaseConfigured = Boolean(
   SUPABASE_URL &&
@@ -17,17 +20,18 @@ export const isSupabaseConfigured = Boolean(
 );
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(SUPABASE_URL!, SUPABASE_ANON_KEY!)
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
 
 const STORAGE_KEYS = {
-  trucks: 'rutaxl_fleet_trucks_v1',
-  reports: 'rutaxl_community_reports_v1',
-  routes: 'rutaxl_authorized_routes_v1',
+  trucks: 'rutaxl_truck_profiles_v2',
+  selectedTruckId: 'rutaxl_selected_truck_id_v2',
+  reports: 'rutaxl_road_reports_v2',
+  routes: 'rutaxl_authorized_routes_v2',
 };
 
-// Datos iniciales comunitarios de demostración en el Valle de México y Bajío
-export const SEED_COMMUNITY_REPORTS: IncidentReport[] = [
+// Datos iniciales de respaldo local cuando Supabase aún no está configurado
+export const SEED_ROAD_REPORTS: IncidentReport[] = [
   {
     id: 'rep-seed-1',
     type: 'puente_bajo',
@@ -57,7 +61,6 @@ export const SEED_COMMUNITY_REPORTS: IncidentReport[] = [
   },
 ];
 
-// Rutas autorizadas de demostración asignadas por el dueño de la flotilla
 export const SEED_AUTHORIZED_ROUTES: AuthorizedRoute[] = [
   {
     id: 'auth-route-1',
@@ -108,130 +111,238 @@ function writeLocal<T>(key: string, value: T): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignorar cuota de almacenamiento en modo privado
+    // Ignorar errores de cuota en modo privado
   }
 }
 
+interface TruckProfileRow {
+  id: string;
+  company_name?: string | null;
+  name: string;
+  short_name: string;
+  height: number;
+  width: number;
+  length: number;
+  weight: number;
+  axles: number;
+  visual_type: TruckProfile['visualType'];
+  sct_class: string;
+  restricted_to_et_and_a: boolean;
+  restriction_note?: string | null;
+  is_custom?: boolean;
+  is_selected?: boolean;
+}
+
+interface RoadReportRow {
+  id: string;
+  type: IncidentType;
+  label: string;
+  comment?: string | null;
+  lat: number;
+  lng: number;
+  reported_by?: string | null;
+  created_at: string;
+}
+
+function mapRowToTruckProfile(row: TruckProfileRow): TruckProfile {
+  return {
+    id: row.id,
+    name: row.name,
+    shortName: row.short_name,
+    height: Number(row.height),
+    width: Number(row.width),
+    length: Number(row.length),
+    weight: Number(row.weight),
+    axles: Number(row.axles),
+    visualType: row.visual_type || 'sencillo',
+    sctClass: row.sct_class || 'T3-S2',
+    restrictedToETAndA: Boolean(row.restricted_to_et_and_a),
+    restrictionNote: row.restriction_note ?? undefined,
+    companyName: row.company_name ?? undefined,
+    isCustom: Boolean(row.is_custom),
+  };
+}
+
+function mapTruckProfileToRow(truck: TruckProfile, isSelected: boolean): TruckProfileRow {
+  return {
+    id: truck.id,
+    company_name: truck.companyName || 'Mi Flotilla',
+    name: truck.name,
+    short_name: truck.shortName,
+    height: truck.height,
+    width: truck.width,
+    length: truck.length,
+    weight: truck.weight,
+    axles: truck.axles,
+    visual_type: truck.visualType,
+    sct_class: truck.sctClass,
+    restricted_to_et_and_a: Boolean(truck.restrictedToETAndA),
+    restriction_note: truck.restrictionNote || null,
+    is_custom: Boolean(truck.isCustom),
+    is_selected: isSelected,
+  };
+}
+
+function mapRowToRoadReport(row: RoadReportRow): IncidentReport {
+  return {
+    id: row.id,
+    type: row.type,
+    label: row.label,
+    comment: row.comment || '',
+    coords: { lat: Number(row.lat), lng: Number(row.lng) },
+    timestamp: new Date(row.created_at).toLocaleTimeString('es-MX', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    reportedBy: row.reported_by || 'Operador en cabina',
+  };
+}
+
 /**
- * Carga camiones registrados de la flotilla (Supabase si está configurado, respaldo localStorage)
+ * Carga perfiles de camión desde Supabase (`truck_profiles`) con respaldo local.
+ * También devuelve el perfil seleccionado más reciente.
  */
-export async function fetchFleetTrucks(): Promise<TruckProfile[]> {
+export async function fetchTruckProfiles(): Promise<{
+  trucks: TruckProfile[];
+  selectedTruck: TruckProfile;
+}> {
+  const localTrucks = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, predefinedTrucks);
+  const localSelectedId = readLocal<string>(STORAGE_KEYS.selectedTruckId, predefinedTrucks[1].id);
+
   if (supabase) {
     try {
       const { data, error } = await supabase
-        .from('fleet_trucks')
+        .from('truck_profiles')
         .select('*')
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: true });
+
       if (!error && data && data.length > 0) {
-        const mapped: TruckProfile[] = data.map((row) => ({
-          id: row.id,
-          name: row.name,
-          shortName: row.short_name,
-          height: Number(row.height),
-          width: Number(row.width),
-          length: Number(row.length),
-          weight: Number(row.weight),
-          axles: Number(row.axles),
-          visualType: row.visual_type,
-          sctClass: row.sct_class,
-          restrictedToETAndA: Boolean(row.restricted_to_et_and_a),
-          restrictionNote: row.restriction_note ?? undefined,
-          companyName: row.company_name ?? undefined,
-          isCustom: true,
-        }));
-        return [...predefinedTrucks, ...mapped];
+        const rows = data as TruckProfileRow[];
+        // Combinar perfiles predefinidos con cambios guardados en Supabase
+        const remoteById = new Map<string, TruckProfile>();
+        rows.forEach((r) => remoteById.set(r.id, mapRowToTruckProfile(r)));
+
+        const mergedBase = predefinedTrucks.map((base) => remoteById.get(base.id) || base);
+        const customRemote = rows
+          .filter((r) => !predefinedTrucks.some((base) => base.id === r.id))
+          .map(mapRowToTruckProfile);
+
+        const merged = [...mergedBase, ...customRemote];
+        const selectedRow = rows.find((r) => r.is_selected);
+        const selected =
+          (selectedRow && merged.find((t) => t.id === selectedRow.id)) ||
+          merged.find((t) => t.id === localSelectedId) ||
+          merged[1] ||
+          merged[0];
+
+        writeLocal(STORAGE_KEYS.trucks, merged);
+        writeLocal(STORAGE_KEYS.selectedTruckId, selected.id);
+
+        return { trucks: merged, selectedTruck: selected };
       }
     } catch {
-      // Respaldo transparente a almacenamiento local
-    }
-  }
-  const savedCustom = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, []);
-  return [...predefinedTrucks, ...savedCustom];
-}
-
-export async function saveCustomFleetTruck(truck: TruckProfile): Promise<TruckProfile> {
-  const customTruck: TruckProfile = {
-    ...truck,
-    id: truck.id || `custom-${Date.now()}`,
-    isCustom: true,
-  };
-
-  const existing = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, []);
-  const updated = [customTruck, ...existing.filter((t) => t.id !== customTruck.id)];
-  writeLocal(STORAGE_KEYS.trucks, updated);
-
-  if (supabase) {
-    try {
-      await supabase.from('fleet_trucks').upsert({
-        id: customTruck.id,
-        company_name: customTruck.companyName || 'Mi Flotilla',
-        name: customTruck.name,
-        short_name: customTruck.shortName,
-        height: customTruck.height,
-        width: customTruck.width,
-        length: customTruck.length,
-        weight: customTruck.weight,
-        axles: customTruck.axles,
-        visual_type: customTruck.visualType,
-        sct_class: customTruck.sctClass,
-        restricted_to_et_and_a: Boolean(customTruck.restrictedToETAndA),
-        restriction_note: customTruck.restrictionNote || null,
-      });
-    } catch {
-      // Mantiene copia local si no hay red
+      // Respaldo transparente a localStorage
     }
   }
 
-  return customTruck;
+  const selected =
+    localTrucks.find((t) => t.id === localSelectedId) || localTrucks[1] || predefinedTrucks[1];
+  return { trucks: localTrucks, selectedTruck: selected };
 }
 
 /**
- * Carga reportes comunitarios de choferes en ruta
+ * Guarda al crear, editar o seleccionar un perfil de camión en `truck_profiles` (Supabase + localStorage)
  */
-export async function fetchCommunityReports(): Promise<IncidentReport[]> {
+export async function upsertTruckProfile(
+  truck: TruckProfile,
+  markAsSelected = true
+): Promise<TruckProfile> {
+  const existing = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, predefinedTrucks);
+  const existsIdx = existing.findIndex((t) => t.id === truck.id);
+  const updatedList =
+    existsIdx >= 0
+      ? existing.map((t, idx) => (idx === existsIdx ? truck : t))
+      : [...existing, truck];
+
+  writeLocal(STORAGE_KEYS.trucks, updatedList);
+  if (markAsSelected) {
+    writeLocal(STORAGE_KEYS.selectedTruckId, truck.id);
+  }
+
+  if (supabase) {
+    try {
+      if (markAsSelected) {
+        await supabase
+          .from('truck_profiles')
+          .update({ is_selected: false })
+          .neq('id', truck.id);
+      }
+
+      await supabase
+        .from('truck_profiles')
+        .upsert(mapTruckProfileToRow(truck, markAsSelected), { onConflict: 'id' });
+    } catch {
+      // Mantiene copia local si hay pérdida de conectividad
+    }
+  }
+
+  return truck;
+}
+
+/**
+ * Carga reportes viales recientes desde Supabase (`road_reports`) con respaldo local
+ */
+export async function fetchRoadReports(): Promise<IncidentReport[]> {
   if (supabase) {
     try {
       const { data, error } = await supabase
-        .from('community_reports')
+        .from('road_reports')
         .select('*')
         .order('created_at', { ascending: false })
         .limit(50);
-      if (!error && data && data.length > 0) {
-        return data.map((row) => ({
-          id: row.id,
-          type: row.type,
-          label: row.label,
-          comment: row.comment || '',
-          coords: { lat: Number(row.lat), lng: Number(row.lng) },
-          timestamp: new Date(row.created_at).toLocaleTimeString('es-MX', {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-          reportedBy: row.reported_by || 'Operador',
-        }));
+
+      if (!error && data) {
+        const mapped = (data as RoadReportRow[]).map(mapRowToRoadReport);
+        if (mapped.length > 0) {
+          writeLocal(STORAGE_KEYS.reports, mapped);
+          return mapped;
+        }
       }
     } catch {
       // Respaldo local
     }
   }
-  return readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_COMMUNITY_REPORTS);
+  return readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
 }
 
-export async function createCommunityReport(report: IncidentReport): Promise<IncidentReport> {
-  const existing = readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_COMMUNITY_REPORTS);
-  writeLocal(STORAGE_KEYS.reports, [report, ...existing]);
+/**
+ * Inserta un reporte vial ("Retén", "Accidente", "Cierre", "Puente Bajo", etc.) en `road_reports`
+ */
+export async function insertRoadReport(report: IncidentReport): Promise<IncidentReport> {
+  const existing = readLocal<IncidentReport[]>(STORAGE_KEYS.reports, SEED_ROAD_REPORTS);
+  const updated = [report, ...existing.filter((r) => r.id !== report.id)];
+  writeLocal(STORAGE_KEYS.reports, updated);
 
   if (supabase) {
     try {
-      await supabase.from('community_reports').insert({
-        id: report.id,
-        type: report.type,
-        label: report.label,
-        comment: report.comment,
-        lat: report.coords.lat,
-        lng: report.coords.lng,
-        reported_by: report.reportedBy || 'Operador en cabina',
-      });
+      const { data, error } = await supabase
+        .from('road_reports')
+        .insert({
+          id: report.id,
+          type: report.type,
+          label: report.label,
+          comment: report.comment,
+          lat: report.coords.lat,
+          lng: report.coords.lng,
+          reported_by: report.reportedBy || 'Operador en cabina',
+          created_at: new Date().toISOString(),
+        })
+        .select()
+        .single();
+
+      if (!error && data) {
+        return mapRowToRoadReport(data as RoadReportRow);
+      }
     } catch {
       // Guardado local ya exitoso
     }
@@ -241,7 +352,33 @@ export async function createCommunityReport(report: IncidentReport): Promise<Inc
 }
 
 /**
- * Carga y guarda rutas autorizadas asignadas por el dueño de la flotilla
+ * Suscripción en tiempo real a nuevos reportes en `road_reports` (Supabase Realtime)
+ */
+export function subscribeToRoadReports(
+  onNewReport: (report: IncidentReport) => void
+): () => void {
+  if (!supabase) return () => {};
+
+  const channel: RealtimeChannel = supabase
+    .channel('road_reports_live')
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'road_reports' },
+      (payload) => {
+        if (payload.new) {
+          onNewReport(mapRowToRoadReport(payload.new as RoadReportRow));
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase?.removeChannel(channel);
+  };
+}
+
+/**
+ * Carga y guarda rutas autorizadas asignadas por el dueño de la flotilla (`authorized_routes`)
  */
 export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
   if (supabase) {

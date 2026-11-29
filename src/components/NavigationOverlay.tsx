@@ -52,6 +52,27 @@ const INCIDENT_OPTIONS: {
   icon: React.FC<{ className?: string }>;
 }[] = [
   {
+    type: 'reten',
+    label: 'Retén / Guardia',
+    buttonTitle: 'Retén',
+    circleClass: 'bg-[#FACC15] text-[#171923]',
+    icon: ShieldAlert,
+  },
+  {
+    type: 'accidente',
+    label: 'Accidente Vial',
+    buttonTitle: 'Accidente',
+    circleClass: 'bg-[#F59E0B] text-[#171923]',
+    icon: AlertOctagon,
+  },
+  {
+    type: 'bloqueo',
+    label: 'Cierre de Vía',
+    buttonTitle: 'Cierre',
+    circleClass: 'bg-[#EF4444] text-white',
+    icon: Construction,
+  },
+  {
     type: 'puente_bajo',
     label: 'Puente Bajo',
     buttonTitle: 'Puente Bajo',
@@ -62,15 +83,8 @@ const INCIDENT_OPTIONS: {
     type: 'calle_estrecha',
     label: 'Calle Estrecha',
     buttonTitle: 'Calle Estrecha',
-    circleClass: 'bg-[#FACC15] text-[#171923]',
+    circleClass: 'bg-[#FDE047] text-[#171923]',
     icon: Minimize2,
-  },
-  {
-    type: 'bloqueo',
-    label: 'Bloqueo / Cierre',
-    buttonTitle: 'Bloqueo',
-    circleClass: 'bg-[#EF4444] text-white',
-    icon: Construction,
   },
   {
     type: 'paradero_seguro',
@@ -78,20 +92,6 @@ const INCIDENT_OPTIONS: {
     buttonTitle: 'Paradero Seguro',
     circleClass: 'bg-[#22C55E] text-[#052E16]',
     icon: ParkingSquare,
-  },
-  {
-    type: 'reten',
-    label: 'Retén / Guardia',
-    buttonTitle: 'Retén',
-    circleClass: 'bg-[#EAB308] text-[#171923]',
-    icon: ShieldAlert,
-  },
-  {
-    type: 'accidente',
-    label: 'Accidente',
-    buttonTitle: 'Accidente',
-    circleClass: 'bg-[#F59E0B] text-[#171923]',
-    icon: AlertOctagon,
   },
 ];
 

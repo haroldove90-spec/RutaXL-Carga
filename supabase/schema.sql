@@ -1,11 +1,11 @@
--- Esquema SQL listo para Supabase (Etapa 3: RutaXL Carga)
--- Ejecuta este archivo en el SQL Editor de tu proyecto Supabase para activar
--- persistencia en tiempo real para flotillas, reportes comunitarios y rutas autorizadas.
+-- Esquema SQL completo para Supabase (RutaXL Carga)
+-- Tablas: truck_profiles, road_reports y authorized_routes
+-- Copia y pega este script en el SQL Editor de tu proyecto Supabase y presiona "Run".
 
--- 1. Camiones registrados por cada empresa o usuario
-create table if not exists public.fleet_trucks (
+-- 1. Perfiles de camión (creación, edición de medidas y unidad seleccionada)
+create table if not exists public.truck_profiles (
   id text primary key,
-  company_name text not null default 'Flotilla Local',
+  company_name text not null default 'Mi Flotilla',
   name text not null,
   short_name text not null,
   height numeric(4,2) not null,
@@ -17,13 +17,16 @@ create table if not exists public.fleet_trucks (
   sct_class text not null default 'T3-S2',
   restricted_to_et_and_a boolean not null default false,
   restriction_note text,
-  created_at timestamptz not null default now()
+  is_custom boolean not null default false,
+  is_selected boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- 2. Reportes comunitarios enviados por choferes en ruta
-create table if not exists public.community_reports (
+-- 2. Reportes en carretera enviados por operadores (Retén, Accidente, Cierre, Puente Bajo, etc.)
+create table if not exists public.road_reports (
   id text primary key,
-  type text not null check (type in ('puente_bajo', 'calle_estrecha', 'bloqueo', 'paradero_seguro', 'reten', 'accidente')),
+  type text not null check (type in ('reten', 'accidente', 'bloqueo', 'puente_bajo', 'calle_estrecha', 'paradero_seguro')),
   label text not null,
   comment text default '',
   lat double precision not null,
@@ -46,14 +49,27 @@ create table if not exists public.authorized_routes (
   created_at timestamptz not null default now()
 );
 
--- Habilitar Row Level Security (ajusta las políticas al integrar Supabase Auth)
-alter table public.fleet_trucks enable row level security;
-alter table public.community_reports enable row level security;
+-- Índices para consultas rápidas por fecha
+create index if not exists idx_truck_profiles_created_at on public.truck_profiles (created_at asc);
+create index if not exists idx_road_reports_created_at on public.road_reports (created_at desc);
+create index if not exists idx_authorized_routes_created_at on public.authorized_routes (created_at desc);
+
+-- Row Level Security (ajusta las políticas al activar Supabase Auth en producción)
+alter table public.truck_profiles enable row level security;
+alter table public.road_reports enable row level security;
 alter table public.authorized_routes enable row level security;
 
-create policy "Lectura pública demo flotilla" on public.fleet_trucks for select using (true);
-create policy "Inserción demo flotilla" on public.fleet_trucks for insert with check (true);
-create policy "Lectura pública reportes" on public.community_reports for select using (true);
-create policy "Inserción reportes" on public.community_reports for insert with check (true);
-create policy "Lectura pública rutas autorizadas" on public.authorized_routes for select using (true);
-create policy "Inserción rutas autorizadas" on public.authorized_routes for insert with check (true);
+create policy "Lectura pública truck_profiles" on public.truck_profiles for select using (true);
+create policy "Inserción truck_profiles" on public.truck_profiles for insert with check (true);
+create policy "Actualización truck_profiles" on public.truck_profiles for update using (true);
+
+create policy "Lectura pública road_reports" on public.road_reports for select using (true);
+create policy "Inserción road_reports" on public.road_reports for insert with check (true);
+
+create policy "Lectura pública authorized_routes" on public.authorized_routes for select using (true);
+create policy "Inserción authorized_routes" on public.authorized_routes for insert with check (true);
+
+-- Habilitar sincronización en tiempo real (Supabase Realtime)
+alter publication supabase_realtime add table public.truck_profiles;
+alter publication supabase_realtime add table public.road_reports;
+alter publication supabase_realtime add table public.authorized_routes;
