@@ -12,10 +12,39 @@ import {
   UserRole,
 } from '../types';
 
-export const SUPABASE_URL =
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-export const SUPABASE_ANON_KEY =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+function stripQuotesAndTrim(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
+function normalizeSupabaseUrl(raw: string | undefined): string {
+  const cleaned = stripQuotesAndTrim(raw);
+  if (!cleaned) return '';
+
+  // Si el usuario pegó la URL del dashboard (https://supabase.com/dashboard/project/<ref>/...)
+  const dashboardMatch = cleaned.match(
+    /^https?:\/\/(?:app\.)?supabase\.com\/(?:dashboard\/)?project\/([a-z0-9-]+)/i
+  );
+  if (dashboardMatch?.[1]) {
+    return `https://${dashboardMatch[1]}.supabase.co`;
+  }
+
+  try {
+    const withProtocol = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    const parsed = new URL(withProtocol);
+    // Eliminar rutas accidentales como /rest/v1, /auth/v1, /storage/v1 o slash final
+    return parsed.origin;
+  } catch {
+    return cleaned.replace(/\/+$/, '');
+  }
+}
+
+export const SUPABASE_URL = normalizeSupabaseUrl(
+  import.meta.env.VITE_SUPABASE_URL as string | undefined
+);
+export const SUPABASE_ANON_KEY = stripQuotesAndTrim(
+  import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
+);
 
 export const isSupabaseConfigured = Boolean(
   SUPABASE_URL &&
@@ -27,6 +56,32 @@ export const isSupabaseConfigured = Boolean(
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
+
+function formatSupabaseAuthError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('invalid path specified in request url')) {
+    return 'La variable VITE_SUPABASE_URL tiene una ruta inválida. Debe ser exactamente https://TU-PROYECTO.supabase.co (sin /rest/v1 ni rutas extra).';
+  }
+  if (lower.includes('invalid login credentials')) {
+    return 'Correo o contraseña incorrectos.';
+  }
+  if (lower.includes('user already registered')) {
+    return 'Ya existe una cuenta registrada con este correo. Intenta iniciar sesión.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Tu correo aún no ha sido confirmado. Revisa tu bandeja de entrada o desactiva "Confirm email" en Supabase Auth.';
+  }
+  if (lower.includes('rate limit')) {
+    return 'Demasiados intentos en poco tiempo. Espera un minuto antes de intentar de nuevo.';
+  }
+  if (lower.includes('database error saving new user')) {
+    return 'Error al guardar el perfil en la base de datos. Ejecuta el SQL actualizado en el SQL Editor de Supabase.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return 'No se pudo conectar con Supabase. Verifica tu conexión y que VITE_SUPABASE_URL sea válida.';
+  }
+  return message;
+}
 
 const STORAGE_KEYS = {
   trucks: 'rutaxl_truck_profiles_v3',
@@ -301,40 +356,45 @@ export async function signUpUser(input: SignUpInput): Promise<AuthActionResult> 
   }
 
   if (supabase) {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password: input.password,
-      options: {
-        data: {
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password: input.password,
+        options: {
+          data: {
+            full_name: fullName,
+            role: input.role,
+            company_name: companyName,
+            economic_number: economicNumber,
+            license_type: licenseType,
+          },
+        },
+      });
+
+      if (error) {
+        return { error: formatSupabaseAuthError(error.message) };
+      }
+
+      if (data.user && !data.session) {
+        return { needsEmailConfirmation: true };
+      }
+
+      if (data.user) {
+        const profile = await loadSupabaseProfile(data.user.id, email, {
           full_name: fullName,
           role: input.role,
           company_name: companyName,
           economic_number: economicNumber,
           license_type: licenseType,
-        },
-      },
-    });
+        });
+        return { user: profile };
+      }
 
-    if (error) {
-      return { error: error.message };
+      return { error: 'No se pudo completar el registro.' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al conectar con Supabase.';
+      return { error: formatSupabaseAuthError(msg) };
     }
-
-    if (data.user && !data.session) {
-      return { needsEmailConfirmation: true };
-    }
-
-    if (data.user) {
-      const profile = await loadSupabaseProfile(data.user.id, email, {
-        full_name: fullName,
-        role: input.role,
-        company_name: companyName,
-        economic_number: economicNumber,
-        license_type: licenseType,
-      });
-      return { user: profile };
-    }
-
-    return { error: 'No se pudo completar el registro.' };
   }
 
   // Respaldo local seguro (salted SHA-256, sin contraseñas en texto plano)
@@ -372,29 +432,29 @@ export async function signInUser(emailRaw: string, password: string): Promise<Au
   }
 
   if (supabase) {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
 
-    if (error) {
-      return {
-        error:
-          error.message === 'Invalid login credentials'
-            ? 'Correo o contraseña incorrectos.'
-            : error.message,
-      };
-    }
+      if (error) {
+        return { error: formatSupabaseAuthError(error.message) };
+      }
 
-    if (data.user) {
-      const profile = await loadSupabaseProfile(
-        data.user.id,
-        data.user.email || email,
-        data.user.user_metadata
-      );
-      return { user: profile };
+      if (data.user) {
+        const profile = await loadSupabaseProfile(
+          data.user.id,
+          data.user.email || email,
+          data.user.user_metadata
+        );
+        return { user: profile };
+      }
+      return { error: 'No se pudo iniciar sesión.' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al conectar con Supabase.';
+      return { error: formatSupabaseAuthError(msg) };
     }
-    return { error: 'No se pudo iniciar sesión.' };
   }
 
   // Respaldo local
