@@ -30,9 +30,11 @@ import {
   haversineMeters,
 } from './utils/geo';
 import {
+  deleteAuthorizedRoute,
   deleteTripRecord,
   deleteTruckProfile,
   fetchAuthorizedRoutes,
+  fetchCompanyDrivers,
   fetchRoadReports,
   fetchTripHistory,
   fetchTruckProfiles,
@@ -40,11 +42,15 @@ import {
   getCurrentUserProfile,
   insertRoadReport,
   onAuthSessionChange,
+  readActiveTripSession,
   resolveRoadReport,
+  saveActiveTripSession,
   saveAuthorizedRoute,
   signOutUser,
   startTripRecord,
+  subscribeToAuthorizedRoutes,
   subscribeToRoadReports,
+  updateAuthorizedRouteStatus,
   updateUserProfile,
   upsertTruckProfile,
 } from './lib/supabase';
@@ -77,6 +83,7 @@ export default function App() {
   const [previousView, setPreviousView] = useState<'select' | 'map'>('select');
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
+  const [isPasswordRecoveryMode, setIsPasswordRecoveryMode] = useState<boolean>(false);
   const [showSplash, setShowSplash] = useState<boolean>(true);
 
   useEffect(() => {
@@ -139,6 +146,7 @@ export default function App() {
   // Reportes en carretera (`road_reports`), rutas autorizadas (`authorized_routes`) e historial (`trip_history`)
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [authorizedRoutes, setAuthorizedRoutes] = useState<AuthorizedRoute[]>([]);
+  const [companyDrivers, setCompanyDrivers] = useState<UserProfile[]>([]);
   const [tripHistory, setTripHistory] = useState<TripRecord[]>([]);
   const [activeTrip, setActiveTrip] = useState<TripRecord | null>(null);
 
@@ -173,11 +181,17 @@ export default function App() {
       setIsAuthChecking(false);
     });
 
-    const unsubAuth = onAuthSessionChange((profile) => {
+    const unsubAuth = onAuthSessionChange((profile, event) => {
       if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        if (profile) setCurrentUser(profile);
+        setIsPasswordRecoveryMode(true);
+        setView('auth');
+        return;
+      }
       if (profile) {
         setCurrentUser(profile);
-        setView((prev) => (prev === 'auth' ? 'select' : prev));
+        setView((prev) => (prev === 'auth' && !isPasswordRecoveryMode ? 'select' : prev));
       }
     });
 
@@ -185,9 +199,9 @@ export default function App() {
       active = false;
       unsubAuth();
     };
-  }, []);
+  }, [isPasswordRecoveryMode]);
 
-  // 2. Cargar datos de flotilla, reportes e historial para el usuario activo
+  // 2. Cargar datos de flotilla, reportes, operadores e historial para el usuario activo
   useEffect(() => {
     if (isAuthChecking || !currentUser) return;
     let active = true;
@@ -197,16 +211,34 @@ export default function App() {
       fetchRoadReports(),
       fetchAuthorizedRoutes(),
       fetchTripHistory(currentUser),
-    ]).then(([truckData, loadedReports, loadedRoutes, loadedTrips]) => {
+      currentUser.role === 'admin_flotilla' && !currentUser.isGuest
+        ? fetchCompanyDrivers(currentUser)
+        : Promise.resolve([]),
+    ]).then(([truckData, loadedReports, loadedRoutes, loadedTrips, loadedDrivers]) => {
       if (!active) return;
       setTrucks(truckData.trucks);
       setSelectedTruck(truckData.selectedTruck);
       setIncidents(loadedReports);
       setAuthorizedRoutes(loadedRoutes);
       setTripHistory(loadedTrips);
+      setCompanyDrivers(loadedDrivers);
+
+      // Restaurar viaje en curso persistido (o el último viaje en_curso sin cerrar)
+      const persisted = readActiveTripSession();
+      const validPersisted =
+        persisted &&
+        persisted.status === 'en_curso' &&
+        (currentUser.isGuest || persisted.userId === currentUser.id)
+          ? persisted
+          : null;
+      const ongoingFromHistory = loadedTrips.find((t) => t.status === 'en_curso') || null;
+      const recovered = validPersisted || ongoingFromHistory;
+      if (recovered) {
+        setActiveTrip((prev) => prev || recovered);
+      }
     });
 
-    const unsubscribe = subscribeToRoadReports(
+    const unsubscribeReports = subscribeToRoadReports(
       (incomingReport) => {
         setIncidents((prev) => {
           if (prev.some((r) => r.id === incomingReport.id)) return prev;
@@ -218,9 +250,32 @@ export default function App() {
       }
     );
 
+    const unsubscribeRoutes = subscribeToAuthorizedRoutes(
+      (incomingRoute) => {
+        const belongsToUserOrCompany =
+          !incomingRoute.companyName ||
+          incomingRoute.userId === currentUser.id ||
+          (currentUser.companyName &&
+            currentUser.companyName !== 'Independiente' &&
+            incomingRoute.companyName === currentUser.companyName);
+        if (!belongsToUserOrCompany) return;
+
+        setAuthorizedRoutes((prev) => {
+          const exists = prev.some((r) => r.id === incomingRoute.id);
+          return exists
+            ? prev.map((r) => (r.id === incomingRoute.id ? incomingRoute : r))
+            : [incomingRoute, ...prev];
+        });
+      },
+      (deletedId) => {
+        setAuthorizedRoutes((prev) => prev.filter((r) => r.id !== deletedId));
+      }
+    );
+
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribeReports();
+      unsubscribeRoutes();
     };
   }, [currentUser, isAuthChecking]);
 
@@ -525,8 +580,11 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOutUser();
+    saveActiveTripSession(null);
     setCurrentUser(null);
     setActiveTrip(null);
+    setCompanyDrivers([]);
+    setIsPasswordRecoveryMode(false);
     setView('auth');
   };
 
@@ -598,7 +656,7 @@ export default function App() {
 
   // Eliminar una unidad personalizada de la flotilla
   const handleDeleteCustomTruck = async (truckId: string) => {
-    await deleteTruckProfile(truckId);
+    await deleteTruckProfile(truckId, activeUser);
     setTrucks((prev) => {
       const remaining = prev.filter((t) => t.id !== truckId);
       if (selectedTruck.id === truckId) {
@@ -693,7 +751,25 @@ export default function App() {
       status: 'Activa',
     };
     const saved = await saveAuthorizedRoute(newAuthRoute, activeUser);
-    setAuthorizedRoutes((prev) => [saved, ...prev]);
+    setAuthorizedRoutes((prev) => {
+      const exists = prev.some((r) => r.id === saved.id);
+      return exists ? prev.map((r) => (r.id === saved.id ? saved : r)) : [saved, ...prev];
+    });
+  };
+
+  const handleToggleAuthorizedRouteStatus = async (
+    routeId: string,
+    nextStatus: AuthorizedRoute['status']
+  ) => {
+    setAuthorizedRoutes((prev) =>
+      prev.map((r) => (r.id === routeId ? { ...r, status: nextStatus } : r))
+    );
+    await updateAuthorizedRouteStatus(routeId, nextStatus);
+  };
+
+  const handleDeleteAuthorizedRoute = async (routeId: string) => {
+    setAuthorizedRoutes((prev) => prev.filter((r) => r.id !== routeId));
+    await deleteAuthorizedRoute(routeId);
   };
 
   // Iniciar navegación + abrir registro automático de viaje en `trip_history`
@@ -757,6 +833,7 @@ export default function App() {
     };
 
     setActiveTrip(newTrip);
+    saveActiveTripSession(newTrip);
     setTripHistory((prev) => [newTrip, ...prev]);
     void startTripRecord(newTrip, activeUser);
 
@@ -800,6 +877,49 @@ export default function App() {
     Math.round(route.durationMinutes * remainingFraction)
   );
 
+  // Distancia dinámica en metros hasta la siguiente maniobra activa
+  const distanceToNextManeuverMeters = useMemo(() => {
+    if (!route.polyline.length || !route.maneuvers.length) return null;
+    const safeStepIdx = Math.min(maneuverStepIndex, route.maneuvers.length - 1);
+    const currentStep = route.maneuvers[safeStepIdx];
+    const targetIdx =
+      typeof currentStep?.polylineOffset === 'number'
+        ? Math.min(currentStep.polylineOffset, route.polyline.length - 1)
+        : Math.min(
+            route.polyline.length - 1,
+            Math.round(
+              (safeStepIdx / Math.max(1, route.maneuvers.length - 1)) * (route.polyline.length - 1)
+            )
+          );
+
+    const targetPt = route.polyline[targetIdx];
+    if (!targetPt) return null;
+
+    if (targetIdx <= truckProgressIndex) {
+      if (gpsSource === 'gps') {
+        return Math.round(haversineMeters(gpsCoords, { lat: targetPt[0], lng: targetPt[1] }));
+      }
+      return Math.max(0, Math.round((currentStep.distanceKm || 0) * 1000));
+    }
+
+    let meters = 0;
+    const startIdx = Math.max(0, Math.min(truckProgressIndex, route.polyline.length - 1));
+    if (gpsSource === 'gps') {
+      const startPt = route.polyline[startIdx];
+      if (startPt) {
+        meters += haversineMeters(gpsCoords, { lat: startPt[0], lng: startPt[1] });
+      }
+    }
+    for (let i = startIdx; i < targetIdx; i++) {
+      const a = route.polyline[i];
+      const b = route.polyline[i + 1];
+      if (a && b) {
+        meters += haversineMeters({ lat: a[0], lng: a[1] }, { lat: b[0], lng: b[1] });
+      }
+    }
+    return Math.round(meters);
+  }, [route.polyline, route.maneuvers, maneuverStepIndex, truckProgressIndex, gpsSource, gpsCoords]);
+
   // Cerrar viaje y guardar gastos, duración real y notas en `trip_history`
   const handleFinishTrip = async (payload: FinishTripPayload) => {
     const nowIso = new Date().toISOString();
@@ -831,12 +951,103 @@ export default function App() {
     }
 
     setActiveTrip(null);
+    saveActiveTripSession(null);
     setHasArrivedDestination(false);
     setPreviousView('map');
     setView('history');
 
     if (voiceEnabled) {
       speakSpanish('Viaje guardado en tu bitácora.', true);
+    }
+  };
+
+  // Reanudar un viaje "en_curso" después de recargar la app o volver desde historial/inicio
+  const handleResumeOngoingTrip = async (trip: TripRecord) => {
+    const foundTruck = trucks.find((t) => t.id === trip.truckId) || selectedTruck;
+    const restoredOrigin: OriginOption =
+      MEXICAN_ORIGINS.find((o) => o.id === trip.originId) || {
+        id: trip.originId,
+        name: trip.originName,
+        region: 'Viaje en curso',
+        coords: trip.originCoords,
+      };
+    const restoredDest: DestinationOption =
+      MEXICAN_DESTINATIONS.find((d) => d.id === trip.destinationId) || {
+        id: trip.destinationId,
+        name: trip.destinationName,
+        region: 'Viaje en curso',
+        highwayCode: trip.destinationRequiresUrbanCDMX
+          ? 'Zona Urbana CDMX · En curso'
+          : 'Corredor Federal · En curso',
+        coords: trip.destinationCoords,
+        requiresUrbanCDMX: trip.destinationRequiresUrbanCDMX,
+        roadClassification: trip.destinationRequiresUrbanCDMX ? 'URBANA' : 'ET',
+        description: trip.destinationName,
+      };
+
+    setSelectedTruck(foundTruck);
+    setSelectedOrigin(restoredOrigin);
+    setSelectedDestination(restoredDest);
+    setAvoidTolls(trip.avoidTolls);
+    setActiveTrip(trip);
+    saveActiveTripSession(trip);
+
+    announcedManeuverIdsRef.current.clear();
+    announcedProximityIdsRef.current.clear();
+    offRouteAnnouncedRef.current = false;
+    arrivalAnnouncedRef.current = false;
+    setIsOffRoute(false);
+    setHasArrivedDestination(false);
+    setManeuverStepIndex(0);
+    setTruckProgressIndex(0);
+
+    const startCoords = gpsSource === 'gps' ? gpsCoords : trip.originCoords;
+    setIsCalculatingRoute(true);
+    setView('navigate');
+    try {
+      const recalculated = await computeTruckRoutes(
+        startCoords,
+        restoredDest,
+        foundTruck,
+        routingMode,
+        trip.originName,
+        { avoidTolls: trip.avoidTolls }
+      );
+      setRoutes(recalculated);
+      setSelectedRouteIndex(0);
+      if (voiceEnabled) {
+        speakSpanish(`Reanudando viaje hacia ${restoredDest.name}.`, true);
+      }
+    } finally {
+      setIsCalculatingRoute(false);
+    }
+  };
+
+  // Cerrar directamente un viaje "en_curso" huérfano desde la bitácora
+  const handleCloseOngoingTrip = async (trip: TripRecord, payload: FinishTripPayload) => {
+    const nowIso = new Date().toISOString();
+    const startedMs = new Date(trip.startedAt).getTime();
+    const elapsedMinutes = Math.max(1, Math.round((Date.now() - startedMs) / 60000));
+    const completedTrip: TripRecord = {
+      ...trip,
+      status: payload.status,
+      actualDistanceKm:
+        payload.status === 'completado'
+          ? trip.plannedDistanceKm
+          : Math.max(1, trip.actualDistanceKm || Math.round(trip.plannedDistanceKm * 0.5)),
+      actualDurationMinutes: elapsedMinutes,
+      actualTollsMXN: payload.actualTollsMXN,
+      dieselCostMXN: payload.dieselCostMXN,
+      otherExpensesMXN: payload.otherExpensesMXN,
+      notes: payload.notes,
+      finishedAt: nowIso,
+    };
+
+    const saved = await finishTripRecord(completedTrip, activeUser);
+    setTripHistory((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+    if (activeTrip?.id === trip.id) {
+      setActiveTrip(null);
+      saveActiveTripSession(null);
     }
   };
 
@@ -875,6 +1086,10 @@ export default function App() {
 
   const handleDeleteTrip = async (tripId: string) => {
     setTripHistory((prev) => prev.filter((t) => t.id !== tripId));
+    if (activeTrip?.id === tripId) {
+      setActiveTrip(null);
+      saveActiveTripSession(null);
+    }
     await deleteTripRecord(tripId);
   };
 
@@ -996,6 +1211,11 @@ export default function App() {
     await resolveRoadReport(incidentId);
   };
 
+  const ongoingTrip = useMemo(
+    () => activeTrip || tripHistory.find((t) => t.status === 'en_curso') || null,
+    [activeTrip, tripHistory]
+  );
+
   if (showSplash || isAuthChecking) {
     return (
       <div className="min-h-[100dvh] w-full bg-[#0E1820] flex flex-col items-center justify-center px-6">
@@ -1017,6 +1237,11 @@ export default function App() {
 
       {view === 'auth' && (
         <AuthScreen
+          isPasswordRecoveryMode={isPasswordRecoveryMode}
+          onPasswordRecoveryComplete={() => {
+            setIsPasswordRecoveryMode(false);
+            setView(currentUser ? 'select' : 'auth');
+          }}
           onAuthenticated={handleAuthenticated}
           onContinueAsGuest={handleContinueAsGuest}
         />
@@ -1029,6 +1254,8 @@ export default function App() {
           selectedTruck={selectedTruck}
           authorizedRoutes={authorizedRoutes}
           tripsCount={tripHistory.length}
+          ongoingTrip={ongoingTrip}
+          onResumeOngoingTrip={handleResumeOngoingTrip}
           onSelectPreset={handleSelectPreset}
           onUpdateField={handleUpdateField}
           onToggleHazmat={handleToggleHazmat}
@@ -1044,6 +1271,7 @@ export default function App() {
       {view === 'map' && (
         <MapView
           user={activeUser}
+          companyDrivers={companyDrivers}
           truck={selectedTruck}
           origin={activeOriginCoords}
           liveGpsCoords={gpsCoords}
@@ -1067,6 +1295,8 @@ export default function App() {
           onSelectDestination={handleSelectDestination}
           onLaunchAuthorizedRoute={handleLaunchAuthorizedRoute}
           onAuthorizeCurrentRoute={handleAuthorizeCurrentRoute}
+          onToggleAuthorizedRouteStatus={handleToggleAuthorizedRouteStatus}
+          onDeleteAuthorizedRoute={handleDeleteAuthorizedRoute}
           onResolveIncident={handleResolveIncident}
           onOpenHistory={() => handleOpenHistory('map')}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
@@ -1091,6 +1321,8 @@ export default function App() {
           remainingMinutes={remainingMinutes}
           voiceEnabled={voiceEnabled}
           isOffRoute={isOffRoute}
+          isRecalculating={isCalculatingRoute}
+          distanceToNextManeuverMeters={distanceToNextManeuverMeters}
           proximityAlert={proximityAlert}
           tripStartedAt={activeTrip?.startedAt ?? null}
           hasArrivedDestination={hasArrivedDestination}
@@ -1109,6 +1341,8 @@ export default function App() {
           trips={tripHistory}
           onBack={() => setView(previousView)}
           onRepeatTrip={handleRepeatTrip}
+          onResumeTrip={handleResumeOngoingTrip}
+          onCloseOngoingTrip={handleCloseOngoingTrip}
           onDeleteTrip={handleDeleteTrip}
           onUpdateProfile={handleUpdateProfile}
           onSignOut={handleSignOut}

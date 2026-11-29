@@ -89,9 +89,49 @@ const STORAGE_KEYS = {
   reports: 'rutaxl_road_reports_v2',
   routes: 'rutaxl_authorized_routes_v3',
   trips: 'rutaxl_trip_history_v1',
+  activeTripSession: 'ruta_pesada_active_trip_v1',
   localAccounts: 'rutaxl_local_accounts_v1',
   localSessionUserId: 'rutaxl_local_session_uid_v1',
 };
+
+const PREDEFINED_TRUCK_IDS = new Set(predefinedTrucks.map((t) => t.id));
+
+function toScopedTruckDbId(truckId: string, userId?: string): string {
+  if (!userId || !PREDEFINED_TRUCK_IDS.has(truckId)) return truckId;
+  return `${userId}:${truckId}`;
+}
+
+function fromScopedTruckDbId(dbId: string): string {
+  const colonIdx = dbId.indexOf(':');
+  if (colonIdx > 0) {
+    const baseCandidate = dbId.slice(colonIdx + 1);
+    if (PREDEFINED_TRUCK_IDS.has(baseCandidate)) {
+      return baseCandidate;
+    }
+  }
+  return dbId;
+}
+
+export interface PersistedActiveTrip {
+  trip: TripRecord;
+}
+
+export function saveActiveTripSession(trip: TripRecord | null): void {
+  if (!trip) {
+    try {
+      localStorage.removeItem(STORAGE_KEYS.activeTripSession);
+    } catch {
+      // ignorar
+    }
+    return;
+  }
+  writeLocal<PersistedActiveTrip>(STORAGE_KEYS.activeTripSession, { trip });
+}
+
+export function readActiveTripSession(): TripRecord | null {
+  const stored = readLocal<PersistedActiveTrip | null>(STORAGE_KEYS.activeTripSession, null);
+  return stored?.trip ?? null;
+}
 
 export const SEED_ROAD_REPORTS: IncidentReport[] = [
   {
@@ -319,23 +359,91 @@ export async function getCurrentUserProfile(): Promise<UserProfile | null> {
   return accounts.find((a) => a.profile.id === activeUid)?.profile || null;
 }
 
-export function onAuthSessionChange(callback: (user: UserProfile | null) => void): () => void {
+export function onAuthSessionChange(
+  callback: (user: UserProfile | null, event?: string) => void
+): () => void {
   if (!supabase) return () => {};
-  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+  const { data } = supabase.auth.onAuthStateChange((event, session) => {
     if (!session?.user) {
-      callback(null);
+      callback(null, event);
       return;
     }
     void loadSupabaseProfile(
       session.user.id,
       session.user.email || '',
       session.user.user_metadata
-    ).then(callback);
+    ).then((profile) => callback(profile, event));
   });
 
   return () => {
     data.subscription.unsubscribe();
   };
+}
+
+export async function requestPasswordReset(emailRaw: string): Promise<{ error?: string }> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    return { error: 'Ingresa un correo electrónico válido.' };
+  }
+  if (!supabase) {
+    return {
+      error:
+        'La recuperación por correo requiere conectar Supabase. En modo local puedes crear una nueva cuenta.',
+    };
+  }
+  try {
+    const redirectTo =
+      typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) {
+      return { error: formatSupabaseAuthError(error.message) };
+    }
+    return {};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'No se pudo enviar el correo de recuperación.';
+    return { error: formatSupabaseAuthError(msg) };
+  }
+}
+
+export async function updateUserPassword(newPassword: string): Promise<{ error?: string }> {
+  if (newPassword.length < 6) {
+    return { error: 'La nueva contraseña debe tener al menos 6 caracteres.' };
+  }
+  if (!supabase) {
+    return { error: 'Supabase no está configurado.' };
+  }
+  try {
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) {
+      return { error: formatSupabaseAuthError(error.message) };
+    }
+    return {};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'No se pudo actualizar la contraseña.';
+    return { error: formatSupabaseAuthError(msg) };
+  }
+}
+
+export async function fetchCompanyDrivers(user: UserProfile | null): Promise<UserProfile[]> {
+  if (!user || user.isGuest || user.companyName === 'Independiente') return [];
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('company_name', user.companyName)
+        .order('full_name', { ascending: true });
+      if (!error && data) {
+        return (data as ProfileRow[]).map(mapRowToUserProfile);
+      }
+    } catch {
+      // respaldo silencioso
+    }
+  }
+  const accounts = readLocal<LocalStoredAccount[]>(STORAGE_KEYS.localAccounts, []);
+  return accounts
+    .map((a) => a.profile)
+    .filter((p) => p.companyName === user.companyName);
 }
 
 export async function signUpUser(input: SignUpInput): Promise<AuthActionResult> {
@@ -545,7 +653,7 @@ interface TruckProfileRow {
 
 function mapRowToTruckProfile(row: TruckProfileRow): TruckProfile {
   return {
-    id: row.id,
+    id: fromScopedTruckDbId(row.id),
     userId: row.user_id ?? undefined,
     name: row.name,
     shortName: row.short_name,
@@ -569,9 +677,10 @@ function mapTruckProfileToRow(
   isSelected: boolean,
   user?: UserProfile | null
 ): TruckProfileRow {
+  const userId = user && !user.isGuest ? user.id : undefined;
   return {
-    id: truck.id,
-    user_id: user && !user.isGuest ? user.id : null,
+    id: toScopedTruckDbId(truck.id, userId),
+    user_id: userId ?? null,
     company_name: user?.companyName || truck.companyName || 'Mi Flotilla',
     name: truck.name,
     short_name: truck.shortName,
@@ -608,18 +717,27 @@ export async function fetchTruckProfiles(user?: UserProfile | null): Promise<{
       if (!error && data && data.length > 0) {
         const rows = data as TruckProfileRow[];
         const remoteById = new Map<string, TruckProfile>();
-        rows.forEach((r) => remoteById.set(r.id, mapRowToTruckProfile(r)));
+
+        // Priorizar filas propias del usuario sobre filas globales/empresa en perfiles predefinidos
+        rows.forEach((r) => {
+          const mapped = mapRowToTruckProfile(r);
+          const existing = remoteById.get(mapped.id);
+          if (!existing || r.user_id === user.id) {
+            remoteById.set(mapped.id, mapped);
+          }
+        });
 
         const mergedBase = predefinedTrucks.map((base) => remoteById.get(base.id) || base);
         const customRemote = rows
-          .filter((r) => !predefinedTrucks.some((base) => base.id === r.id))
+          .filter((r) => !PREDEFINED_TRUCK_IDS.has(fromScopedTruckDbId(r.id)))
           .map(mapRowToTruckProfile);
 
         const merged = [...mergedBase, ...customRemote];
         const selectedRow = rows.find((r) => r.is_selected && r.user_id === user.id);
+        const selectedRowLogicalId = selectedRow ? fromScopedTruckDbId(selectedRow.id) : undefined;
         const selected =
           (user.defaultTruckId && merged.find((t) => t.id === user.defaultTruckId)) ||
-          (selectedRow && merged.find((t) => t.id === selectedRow.id)) ||
+          (selectedRowLogicalId && merged.find((t) => t.id === selectedRowLogicalId)) ||
           merged.find((t) => t.id === localSelectedId) ||
           merged[1] ||
           merged[0];
@@ -678,14 +796,15 @@ export async function upsertTruckProfile(
   return truck;
 }
 
-export async function deleteTruckProfile(truckId: string): Promise<void> {
+export async function deleteTruckProfile(truckId: string, user?: UserProfile | null): Promise<void> {
   const existing = readLocal<TruckProfile[]>(STORAGE_KEYS.trucks, predefinedTrucks);
   const filtered = existing.filter((t) => t.id !== truckId);
   writeLocal(STORAGE_KEYS.trucks, filtered);
 
   if (supabase) {
     try {
-      await supabase.from('truck_profiles').delete().eq('id', truckId);
+      const dbId = toScopedTruckDbId(truckId, user && !user.isGuest ? user.id : undefined);
+      await supabase.from('truck_profiles').delete().eq('id', dbId);
     } catch {
       // Eliminado localmente
     }
@@ -836,6 +955,54 @@ export function subscribeToRoadReports(
 // RUTAS AUTORIZADAS (`authorized_routes`)
 // ============================================================================
 
+interface AuthorizedRouteRow {
+  id: string;
+  user_id?: string | null;
+  company_name?: string | null;
+  code: string;
+  title: string;
+  origin_id: string;
+  origin_name?: string | null;
+  origin_lat?: number | null;
+  origin_lng?: number | null;
+  destination_id: string;
+  destination_name?: string | null;
+  destination_lat?: number | null;
+  destination_lng?: number | null;
+  destination_urban_cdmx?: boolean;
+  assigned_truck_id: string;
+  assigned_driver: string;
+  notes?: string | null;
+  status: AuthorizedRoute['status'];
+}
+
+function mapRowToAuthorizedRoute(row: AuthorizedRouteRow): AuthorizedRoute {
+  return {
+    id: row.id,
+    userId: row.user_id ?? undefined,
+    companyName: row.company_name ?? undefined,
+    code: row.code,
+    title: row.title,
+    originId: row.origin_id,
+    originName: row.origin_name ?? undefined,
+    originCoords:
+      typeof row.origin_lat === 'number' && typeof row.origin_lng === 'number'
+        ? { lat: row.origin_lat, lng: row.origin_lng }
+        : undefined,
+    destinationId: row.destination_id,
+    destinationName: row.destination_name ?? undefined,
+    destinationCoords:
+      typeof row.destination_lat === 'number' && typeof row.destination_lng === 'number'
+        ? { lat: row.destination_lat, lng: row.destination_lng }
+        : undefined,
+    destinationRequiresUrbanCDMX: Boolean(row.destination_urban_cdmx),
+    assignedTruckId: row.assigned_truck_id,
+    assignedDriver: row.assigned_driver,
+    notes: row.notes || '',
+    status: row.status,
+  };
+}
+
 export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
   if (supabase) {
     try {
@@ -844,30 +1011,9 @@ export async function fetchAuthorizedRoutes(): Promise<AuthorizedRoute[]> {
         .select('*')
         .order('created_at', { ascending: false });
       if (!error && data && data.length > 0) {
-        return data.map((row) => ({
-          id: row.id,
-          userId: row.user_id ?? undefined,
-          companyName: row.company_name ?? undefined,
-          code: row.code,
-          title: row.title,
-          originId: row.origin_id,
-          originName: row.origin_name ?? undefined,
-          originCoords:
-            typeof row.origin_lat === 'number' && typeof row.origin_lng === 'number'
-              ? { lat: row.origin_lat, lng: row.origin_lng }
-              : undefined,
-          destinationId: row.destination_id,
-          destinationName: row.destination_name ?? undefined,
-          destinationCoords:
-            typeof row.destination_lat === 'number' && typeof row.destination_lng === 'number'
-              ? { lat: row.destination_lat, lng: row.destination_lng }
-              : undefined,
-          destinationRequiresUrbanCDMX: Boolean(row.destination_urban_cdmx),
-          assignedTruckId: row.assigned_truck_id,
-          assignedDriver: row.assigned_driver,
-          notes: row.notes || '',
-          status: row.status,
-        }));
+        const mapped = (data as AuthorizedRouteRow[]).map(mapRowToAuthorizedRoute);
+        writeLocal(STORAGE_KEYS.routes, mapped);
+        return mapped;
       }
     } catch {
       // Respaldo local
@@ -911,6 +1057,84 @@ export async function saveAuthorizedRoute(
   }
 
   return route;
+}
+
+export async function updateAuthorizedRouteStatus(
+  routeId: string,
+  status: AuthorizedRoute['status']
+): Promise<void> {
+  const existing = readLocal<AuthorizedRoute[]>(STORAGE_KEYS.routes, SEED_AUTHORIZED_ROUTES);
+  writeLocal(
+    STORAGE_KEYS.routes,
+    existing.map((r) => (r.id === routeId ? { ...r, status } : r))
+  );
+
+  if (supabase) {
+    try {
+      await supabase.from('authorized_routes').update({ status }).eq('id', routeId);
+    } catch {
+      // Actualizado localmente
+    }
+  }
+}
+
+export async function deleteAuthorizedRoute(routeId: string): Promise<void> {
+  const existing = readLocal<AuthorizedRoute[]>(STORAGE_KEYS.routes, SEED_AUTHORIZED_ROUTES);
+  writeLocal(
+    STORAGE_KEYS.routes,
+    existing.filter((r) => r.id !== routeId)
+  );
+
+  if (supabase) {
+    try {
+      await supabase.from('authorized_routes').delete().eq('id', routeId);
+    } catch {
+      // Eliminado localmente
+    }
+  }
+}
+
+export function subscribeToAuthorizedRoutes(
+  onUpsert: (route: AuthorizedRoute) => void,
+  onDelete?: (routeId: string) => void
+): () => void {
+  if (!supabase) return () => {};
+
+  const channel: RealtimeChannel = supabase
+    .channel('authorized_routes_live')
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'authorized_routes' },
+      (payload) => {
+        if (payload.new) {
+          onUpsert(mapRowToAuthorizedRoute(payload.new as AuthorizedRouteRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'authorized_routes' },
+      (payload) => {
+        if (payload.new) {
+          onUpsert(mapRowToAuthorizedRoute(payload.new as AuthorizedRouteRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: 'DELETE', schema: 'public', table: 'authorized_routes' },
+      (payload) => {
+        const oldRow = payload.old as { id?: string } | undefined;
+        if (oldRow?.id && onDelete) {
+          onDelete(oldRow.id);
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase?.removeChannel(channel);
+  };
 }
 
 // ============================================================================

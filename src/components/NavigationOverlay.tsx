@@ -11,6 +11,7 @@ import {
   CornerUpRight,
   Flag,
   GitMerge,
+  Loader2,
   Minimize2,
   ParkingSquare,
   Plus,
@@ -54,6 +55,8 @@ interface NavigationOverlayProps {
   remainingMinutes: number;
   voiceEnabled: boolean;
   isOffRoute: boolean;
+  isRecalculating?: boolean;
+  distanceToNextManeuverMeters: number | null;
   proximityAlert: string | null;
   tripStartedAt: string | null;
   hasArrivedDestination: boolean;
@@ -128,6 +131,15 @@ function formatDrivingTimer(totalMinutes: number): string {
   return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
 }
 
+function formatManeuverDistance(meters: number | null): string | null {
+  if (meters === null || !Number.isFinite(meters) || meters < 0) return null;
+  if (meters < 1000) {
+    const rounded = Math.max(10, Math.round(meters / 10) * 10);
+    return `En ${rounded} m`;
+  }
+  return `En ${(meters / 1000).toFixed(1)} km`;
+}
+
 export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   origin,
   liveGpsCoords,
@@ -141,6 +153,8 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   remainingMinutes,
   voiceEnabled,
   isOffRoute,
+  isRecalculating = false,
+  distanceToNextManeuverMeters,
   proximityAlert,
   tripStartedAt,
   hasArrivedDestination,
@@ -341,7 +355,14 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
             </button>
           </div>
           <div className="bg-[#14222D] px-4 py-2 text-xs sm:text-sm font-medium text-slate-100 flex items-center justify-between gap-2">
-            <span className="truncate">{currentManeuver.subInstruction}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              {formatManeuverDistance(distanceToNextManeuverMeters) && (
+                <span className="font-mono font-bold text-[#7ED21B] bg-[#7ED21B]/15 border border-[#7ED21B]/40 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 tabular-nums">
+                  {formatManeuverDistance(distanceToNextManeuverMeters)}
+                </span>
+              )}
+              <span className="truncate">{currentManeuver.subInstruction}</span>
+            </div>
             <span className="font-mono text-[#FDBE20] font-semibold whitespace-nowrap shrink-0">
               {currentManeuver.exitLabel}
             </span>
@@ -365,11 +386,21 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
             </div>
             <button
               type="button"
+              disabled={isRecalculating}
               onClick={onRecalculateFromGps}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#E97F35] hover:bg-[#D76E25] text-[#0E1820] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#E97F35] hover:bg-[#D76E25] disabled:opacity-70 text-[#0E1820] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <RefreshCw className="w-4 h-4" />
-              <span>Recalcular</span>
+              {isRecalculating ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Recalculando...</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Recalcular</span>
+                </>
+              )}
             </button>
           </div>
         )}
@@ -485,23 +516,34 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
             </div>
           </div>
 
-          {/* Monitor discreto NOM-087 */}
-          <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-[#0E1820] border border-[#243949] text-xs">
-            <span className="flex items-center gap-1.5 text-slate-300 font-mono tabular-nums">
+          {/* Monitor discreto NOM-087 + señal GPS/SIM */}
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#0E1820] border border-[#243949] text-xs">
+            <span className="flex items-center gap-1.5 text-slate-300 font-mono tabular-nums min-w-0 truncate">
               <Clock
-                className={`w-3.5 h-3.5 ${
+                className={`w-3.5 h-3.5 shrink-0 ${
                   isNom87RestDue ? 'text-[#FDBE20]' : 'text-[#7ED21B]'
                 }`}
               />
-              <span>NOM-087 · Conducción: {formatDrivingTimer(drivingMinutes)} / 05:00</span>
+              <span className="truncate">NOM-087 · {formatDrivingTimer(drivingMinutes)} / 05:00</span>
             </span>
-            <button
-              type="button"
-              onClick={handleRegisterRestBreak}
-              className="text-[11px] font-bold text-[#FDBE20] hover:text-[#FFE07D] cursor-pointer whitespace-nowrap"
-            >
-              Pausa 30m
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                  gpsSource === 'gps'
+                    ? 'bg-[#7ED21B]/15 text-[#7ED21B]'
+                    : 'bg-[#FDBE20]/15 text-[#FDBE20]'
+                }`}
+              >
+                {gpsSource === 'gps' ? 'GPS' : 'SIM'}
+              </span>
+              <button
+                type="button"
+                onClick={handleRegisterRestBreak}
+                className="text-[11px] font-bold text-[#FDBE20] hover:text-[#FFE07D] cursor-pointer whitespace-nowrap"
+              >
+                Pausa 30m
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">

@@ -294,6 +294,7 @@ drop policy if exists "Inserción authorized_routes" on public.authorized_routes
 drop policy if exists "Eliminación authorized_routes" on public.authorized_routes;
 drop policy if exists "Ver rutas autorizadas de empresa" on public.authorized_routes;
 drop policy if exists "Crear ruta autorizada" on public.authorized_routes;
+drop policy if exists "Actualizar ruta autorizada" on public.authorized_routes;
 drop policy if exists "Eliminar ruta autorizada" on public.authorized_routes;
 
 create policy "Ver rutas autorizadas de empresa" on public.authorized_routes
@@ -306,10 +307,16 @@ create policy "Ver rutas autorizadas de empresa" on public.authorized_routes
 create policy "Crear ruta autorizada" on public.authorized_routes
   for insert with check (auth.uid() is not null);
 
+create policy "Actualizar ruta autorizada" on public.authorized_routes
+  for update using (
+    auth.uid() = user_id
+    or (public.is_fleet_admin() and company_name <> 'Independiente' and company_name = public.my_company_name())
+  );
+
 create policy "Eliminar ruta autorizada" on public.authorized_routes
   for delete using (
     auth.uid() = user_id
-    or (public.is_fleet_admin() and company_name = public.my_company_name())
+    or (public.is_fleet_admin() and company_name <> 'Independiente' and company_name = public.my_company_name())
   );
 
 -- Habilitar sincronización en tiempo real (Supabase Realtime) sin errores si ya existen

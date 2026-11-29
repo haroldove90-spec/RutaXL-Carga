@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Building2,
   CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
@@ -13,12 +15,19 @@ import {
   Users,
 } from 'lucide-react';
 import { UserProfile, UserRole } from '../types';
-import { signInUser, signUpUser } from '../lib/supabase';
+import {
+  requestPasswordReset,
+  signInUser,
+  signUpUser,
+  updateUserPassword,
+} from '../lib/supabase';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   onAuthenticated: (user: UserProfile) => void;
   onContinueAsGuest: () => void;
+  isPasswordRecoveryMode?: boolean;
+  onPasswordRecoveryComplete?: () => void;
 }
 
 const LOGO_URL = 'https://daloocomercializadora.com.mx/rutapesadalogo.png';
@@ -33,10 +42,15 @@ const LICENSE_OPTIONS = [
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onAuthenticated,
   onContinueAsGuest,
+  isPasswordRecoveryMode = false,
+  onPasswordRecoveryComplete,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset' | 'update_password'>(
+    isPasswordRecoveryMode ? 'update_password' : 'login'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<UserRole>('operador');
   const [companyName, setCompanyName] = useState('');
@@ -48,6 +62,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (isPasswordRecoveryMode) {
+      setMode('update_password');
+    }
+  }, [isPasswordRecoveryMode]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -55,7 +75,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSubmitting(true);
 
     try {
-      if (mode === 'login') {
+      if (mode === 'reset') {
+        const res = await requestPasswordReset(email);
+        if (res.error) {
+          setErrorMessage(res.error);
+        } else {
+          setInfoMessage(
+            'Te enviamos un enlace a tu correo electrónico para restablecer tu contraseña. Revisa también tu carpeta de spam.'
+          );
+          setMode('login');
+        }
+      } else if (mode === 'update_password') {
+        if (password !== confirmPassword) {
+          setErrorMessage('Las contraseñas no coinciden.');
+          return;
+        }
+        const res = await updateUserPassword(password);
+        if (res.error) {
+          setErrorMessage(res.error);
+        } else {
+          setPassword('');
+          setConfirmPassword('');
+          setInfoMessage('Contraseña actualizada correctamente. Ya puedes iniciar sesión.');
+          setMode('login');
+          onPasswordRecoveryComplete?.();
+        }
+      } else if (mode === 'login') {
         const res = await signInUser(email, password);
         if (res.error) {
           setErrorMessage(res.error);
@@ -103,16 +148,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <div className="w-full max-w-md space-y-5">
           <div className="text-center space-y-1.5">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              {mode === 'login' ? 'Acceso a Cabina' : 'Registro de Operador / Flotilla'}
+              {mode === 'login'
+                ? 'Acceso a Cabina'
+                : mode === 'register'
+                  ? 'Registro de Operador / Flotilla'
+                  : mode === 'reset'
+                    ? 'Recuperar Contraseña'
+                    : 'Nueva Contraseña'}
             </h1>
             <p className="text-sm text-slate-300/80">
-              Guarda tus unidades, bitácora de rutas realizadas, gastos y reportes en tiempo real.
+              {mode === 'reset'
+                ? 'Ingresa el correo con el que te registraste y te enviaremos un enlace de recuperación.'
+                : mode === 'update_password'
+                  ? 'Define tu nueva contraseña de acceso para Ruta Pesada.'
+                  : 'Guarda tus unidades, bitácora de rutas realizadas, gastos y reportes en tiempo real.'}
             </p>
           </div>
 
           <div className="bg-[#14222D] border border-[#243949] rounded-2xl p-5 shadow-2xl space-y-5">
             {/* Pestañas Iniciar Sesión / Crear Cuenta */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0E1820] border border-[#243949]">
+            {(mode === 'login' || mode === 'register') && (
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0E1820] border border-[#243949]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setErrorMessage(null);
+                    setInfoMessage(null);
+                  }}
+                  className={`min-h-[42px] rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-[#7ED21B] text-[#0E1820]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Iniciar Sesión
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setErrorMessage(null);
+                    setInfoMessage(null);
+                  }}
+                  className={`min-h-[42px] rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                    mode === 'register'
+                      ? 'bg-[#7ED21B] text-[#0E1820]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Crear Cuenta
+                </button>
+              </div>
+            )}
+
+            {mode === 'reset' && (
               <button
                 type="button"
                 onClick={() => {
@@ -120,30 +210,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   setErrorMessage(null);
                   setInfoMessage(null);
                 }}
-                className={`min-h-[42px] rounded-lg text-sm font-bold transition-colors cursor-pointer ${
-                  mode === 'login'
-                    ? 'bg-[#7ED21B] text-[#0E1820]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FDBE20] hover:text-[#FFE07D] cursor-pointer"
               >
-                Iniciar Sesión
+                <ArrowLeft className="w-4 h-4" />
+                <span>Volver a Iniciar Sesión</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setErrorMessage(null);
-                  setInfoMessage(null);
-                }}
-                className={`min-h-[42px] rounded-lg text-sm font-bold transition-colors cursor-pointer ${
-                  mode === 'register'
-                    ? 'bg-[#7ED21B] text-[#0E1820]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Crear Cuenta
-              </button>
-            </div>
+            )}
 
             {errorMessage && (
               <div
@@ -240,7 +312,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           value={companyName}
                           onChange={(e) => setCompanyName(e.target.value)}
                           placeholder="Independiente"
-                          className="w-full h-12 pl-10 pr-3 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
+                          className="w-full h-12 pl-10 pr-3.5 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
                         />
                       </div>
                     </div>
@@ -282,54 +354,95 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               )}
 
               {/* Correo */}
-              <div className="space-y-1">
-                <label htmlFor="auth-email" className="block text-xs font-medium text-slate-300">
-                  Correo electrónico
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="auth-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="operador@empresa.com"
-                    className="w-full h-12 pl-10 pr-3.5 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
-                  />
+              {mode !== 'update_password' && (
+                <div className="space-y-1">
+                  <label htmlFor="auth-email" className="block text-xs font-medium text-slate-300">
+                    Correo electrónico
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="operador@empresa.com"
+                      className="w-full h-12 pl-10 pr-3.5 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Contraseña */}
-              <div className="space-y-1">
-                <label htmlFor="auth-password" className="block text-xs font-medium text-slate-300">
-                  Contraseña
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="auth-password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Mínimo 6 caracteres"
-                    className="w-full h-12 pl-10 pr-12 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                    title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#FDBE20] transition-colors cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+              {mode !== 'reset' && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="auth-password" className="block text-xs font-medium text-slate-300">
+                      {mode === 'update_password' ? 'Nueva contraseña' : 'Contraseña'}
+                    </label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('reset');
+                          setErrorMessage(null);
+                          setInfoMessage(null);
+                        }}
+                        className="text-xs font-medium text-[#FDBE20] hover:text-[#FFE07D] cursor-pointer"
+                      >
+                        ¿Olvidaste tu contraseña?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="w-full h-12 pl-10 pr-12 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#FDBE20] transition-colors cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {mode === 'update_password' && (
+                <div className="space-y-1">
+                  <label htmlFor="auth-confirm-password" className="block text-xs font-medium text-slate-300">
+                    Confirmar nueva contraseña
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-confirm-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Repite tu nueva contraseña"
+                      className="w-full h-12 pl-10 pr-12 rounded-xl bg-[#0E1820] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
+                    />
+                  </div>
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -338,11 +451,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               >
                 {isSubmitting ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
+                ) : mode === 'reset' || mode === 'update_password' ? (
+                  <KeyRound className="w-5 h-5" />
                 ) : (
                   <ShieldCheck className="w-5 h-5" />
                 )}
                 <span>
-                  {mode === 'login' ? 'Entrar a Ruta Pesada' : 'Crear Cuenta y Entrar'}
+                  {mode === 'login'
+                    ? 'Entrar a Ruta Pesada'
+                    : mode === 'register'
+                      ? 'Crear Cuenta y Entrar'
+                      : mode === 'reset'
+                        ? 'Enviar Enlace de Recuperación'
+                        : 'Guardar Nueva Contraseña'}
                 </span>
               </button>
             </form>

@@ -8,12 +8,13 @@ import {
   ClipboardCheck,
   Flame,
   History,
+  Navigation,
   Scale,
   ShieldCheck,
   Trash2,
   UserCircle2,
 } from 'lucide-react';
-import { AuthorizedRoute, TruckProfile, UserProfile } from '../types';
+import { AuthorizedRoute, TripRecord, TruckProfile, UserProfile } from '../types';
 import { TruckIllustration } from './TruckIllustration';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -23,6 +24,8 @@ interface TruckSelectorProps {
   selectedTruck: TruckProfile;
   authorizedRoutes: AuthorizedRoute[];
   tripsCount: number;
+  ongoingTrip: TripRecord | null;
+  onResumeOngoingTrip: (trip: TripRecord) => void;
   onSelectPreset: (truck: TruckProfile) => void;
   onUpdateField: (
     field: keyof Pick<TruckProfile, 'height' | 'width' | 'length' | 'weight' | 'axles'>,
@@ -45,6 +48,8 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
   selectedTruck,
   authorizedRoutes,
   tripsCount,
+  ongoingTrip,
+  onResumeOngoingTrip,
   onSelectPreset,
   onUpdateField,
   onToggleHazmat,
@@ -58,12 +63,16 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [customUnitName, setCustomUnitName] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [confirmDeleteTruckId, setConfirmDeleteTruckId] = useState<string | null>(null);
 
   const prioritizedRoutes = useMemo(() => {
-    if (user.isGuest || user.role === 'admin_flotilla') return authorizedRoutes;
-    const nameKey = user.fullName.trim().toLowerCase();
-    const ecoKey = user.economicNumber.trim().toLowerCase();
-    return [...authorizedRoutes].sort((a, b) => {
+    const activeFirst = [...authorizedRoutes].sort((a, b) => {
+      const aActive = a.status === 'Activa' ? 1 : 0;
+      const bActive = b.status === 'Activa' ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      if (user.isGuest || user.role === 'admin_flotilla') return 0;
+      const nameKey = user.fullName.trim().toLowerCase();
+      const ecoKey = user.economicNumber.trim().toLowerCase();
       const aMatch =
         (nameKey && a.assignedDriver.toLowerCase().includes(nameKey)) ||
         (ecoKey && a.assignedDriver.toLowerCase().includes(ecoKey));
@@ -72,6 +81,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
         (ecoKey && b.assignedDriver.toLowerCase().includes(ecoKey));
       return Number(bMatch) - Number(aMatch);
     });
+    return activeFirst;
   }, [authorizedRoutes, user]);
 
   const handleNumericChange = (
@@ -135,6 +145,40 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
 
       {/* Contenido principal Mobile-First con expansión limpia en tablet/escritorio */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 lg:px-8 pt-5 pb-28 lg:pb-10">
+        {/* Banner de viaje en curso pendiente (recuperación tras recarga o cierre) */}
+        {ongoingTrip && (
+          <div className="mb-5 rounded-2xl bg-[#14222D] border-2 border-[#FDBE20] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
+            <div className="min-w-0">
+              <p className="text-xs font-bold uppercase tracking-wide text-[#FDBE20]">
+                Viaje en curso detectado
+              </p>
+              <p className="text-sm sm:text-base font-bold text-white truncate mt-0.5">
+                {ongoingTrip.originName.split(' (')[0]} → {ongoingTrip.destinationName.split(' (')[0]}
+              </p>
+              <p className="text-xs text-slate-400 truncate">
+                {ongoingTrip.truckName} · {ongoingTrip.plannedDistanceKm} km planeados
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onResumeOngoingTrip(ongoingTrip)}
+                className="min-h-[42px] px-4 rounded-xl bg-[#7ED21B] hover:bg-[#6EC012] text-[#0E1820] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Navigation className="w-4 h-4" />
+                <span>Reanudar viaje</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="min-h-[42px] px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Cerrar en Bitácora
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="mb-5 lg:mb-7 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-white text-balance">
@@ -157,6 +201,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
               {trucks.map((truck) => {
                 const isSelected = selectedTruck.id === truck.id;
                 const isFullRestricted = Boolean(truck.restrictedToETAndA);
+                const isConfirmingDelete = confirmDeleteTruckId === truck.id;
 
                 return (
                   <div key={truck.id} className="relative">
@@ -214,18 +259,39 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                       </div>
                     </button>
 
-                    {/* Botón para eliminar unidades personalizadas de flotilla */}
-                    {truck.isCustom && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteCustomTruck(truck.id)}
-                        aria-label={`Eliminar unidad ${truck.name}`}
-                        title="Eliminar unidad de flotilla"
-                        className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-[#0E1820]/90 hover:bg-red-600/25 border border-[#243949] hover:border-red-500/50 text-slate-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    {/* Botón con confirmación en 2 toques para eliminar unidades personalizadas */}
+                    {truck.isCustom &&
+                      (isConfirmingDelete ? (
+                        <div className="absolute top-2 right-2 z-10 flex items-center gap-1 bg-[#0E1820] border border-[#E97F35] rounded-xl p-1 shadow-xl">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteTruckId(null);
+                              onDeleteCustomTruck(truck.id);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-[#E97F35] text-[#0E1820] text-[11px] font-bold cursor-pointer"
+                          >
+                            Borrar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTruckId(null)}
+                            className="px-2 py-1 rounded-lg bg-[#1A2C3A] text-slate-200 text-[11px] font-semibold cursor-pointer"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTruckId(truck.id)}
+                          aria-label={`Eliminar unidad ${truck.name}`}
+                          title="Eliminar unidad de flotilla"
+                          className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-[#0E1820]/90 hover:bg-red-600/25 border border-[#243949] hover:border-red-500/50 text-slate-400 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      ))}
                   </div>
                 );
               })}
@@ -274,7 +340,7 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                     </h2>
                   </div>
                   <span className="text-xs text-[#FDBE20] font-mono">
-                    {prioritizedRoutes.length} activas
+                    {prioritizedRoutes.filter((r) => r.status === 'Activa').length} activas
                   </span>
                 </div>
 
@@ -292,9 +358,14 @@ export const TruckSelector: React.FC<TruckSelectorProps> = ({
                         </p>
                         <p className="text-xs text-slate-400 truncate mt-0.5">
                           {authRoute.code} · {authRoute.assignedDriver}
+                          {authRoute.status === 'Completada' ? ' · Completada' : ''}
                         </p>
                       </div>
-                      <span className="text-xs font-bold text-[#7ED21B] whitespace-nowrap shrink-0">
+                      <span
+                        className={`text-xs font-bold whitespace-nowrap shrink-0 ${
+                          authRoute.status === 'Completada' ? 'text-slate-400' : 'text-[#7ED21B]'
+                        }`}
+                      >
                         Cargar ruta
                       </span>
                     </button>
