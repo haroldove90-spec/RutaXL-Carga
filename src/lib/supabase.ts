@@ -297,8 +297,48 @@ export interface AuthActionResult {
   needsEmailConfirmation?: boolean;
 }
 
-async function loadSupabaseProfile(userId: string, fallbackEmail: string, meta?: Record<string, unknown>): Promise<UserProfile> {
+const warnedPermissionTables = new Set<string>();
+
+function isPermissionDeniedError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return err.code === '42501' || /permission denied/i.test(err.message || '');
+}
+
+function logSupabaseWriteIssue(table: string, action: string, err: { code?: string; message?: string }): void {
+  if (isPermissionDeniedError(err)) {
+    if (!warnedPermissionTables.has(table)) {
+      warnedPermissionTables.add(table);
+      console.warn(
+        `[Ruta Pesada · Supabase] Permisos SQL faltantes en public.${table} (${action}). Ejecuta supabase/schema.sql en el SQL Editor de Supabase.`
+      );
+    }
+    return;
+  }
+  console.warn(`[Ruta Pesada · Supabase] Error en ${table} (${action}):`, err.message);
+}
+
+async function loadSupabaseProfile(
+  userId: string,
+  fallbackEmail: string,
+  meta?: Record<string, unknown>
+): Promise<UserProfile> {
+  const fallbackRow: ProfileRow = {
+    id: userId,
+    email: fallbackEmail,
+    full_name: String(meta?.full_name || fallbackEmail.split('@')[0] || 'Operador'),
+    role: meta?.role === 'admin_flotilla' ? 'admin_flotilla' : 'operador',
+    company_name: String(meta?.company_name || 'Independiente'),
+    economic_number: String(meta?.economic_number || ''),
+    license_type: String(meta?.license_type || 'Federal Tipo B'),
+  };
+
   if (supabase) {
+    // Asegurar que exista un JWT autenticado activo antes de consultar/escribir en public.profiles
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (!sessionData.session?.access_token) {
+      return mapRowToUserProfile(fallbackRow);
+    }
+
     const { data, error } = await supabase
       .from('profiles')
       .select('*')
@@ -309,38 +349,23 @@ async function loadSupabaseProfile(userId: string, fallbackEmail: string, meta?:
       return mapRowToUserProfile(data as ProfileRow);
     }
 
-    // Si el trigger aún no creó la fila, crearla directamente
-    const createdRow: ProfileRow = {
-      id: userId,
-      email: fallbackEmail,
-      full_name: String(meta?.full_name || fallbackEmail.split('@')[0] || 'Operador'),
-      role: meta?.role === 'admin_flotilla' ? 'admin_flotilla' : 'operador',
-      company_name: String(meta?.company_name || 'Independiente'),
-      economic_number: String(meta?.economic_number || ''),
-      license_type: String(meta?.license_type || 'Federal Tipo B'),
-    };
+    // Si falta el GRANT a authenticated (42501), no reintentar upsert/insert en cascada
+    if (error && isPermissionDeniedError(error)) {
+      logSupabaseWriteIssue('profiles', 'select', error);
+      return mapRowToUserProfile(fallbackRow);
+    }
+
+    // Si el trigger aún no creó la fila, crearla directamente una sola vez
     const { error: upsertError } = await supabase
       .from('profiles')
-      .upsert(createdRow, { onConflict: 'id' });
+      .upsert(fallbackRow, { onConflict: 'id' });
     if (upsertError) {
-      console.error('[Ruta Pesada · Supabase] Error creando perfil en public.profiles:', upsertError.message);
-      const { error: insertError } = await supabase.from('profiles').insert(createdRow);
-      if (insertError) {
-        console.error('[Ruta Pesada · Supabase] Error insertando perfil:', insertError.message);
-      }
+      logSupabaseWriteIssue('profiles', 'upsert', upsertError);
     }
-    return mapRowToUserProfile(createdRow);
+    return mapRowToUserProfile(fallbackRow);
   }
 
-  return {
-    id: userId,
-    email: fallbackEmail,
-    fullName: String(meta?.full_name || 'Operador'),
-    role: 'operador',
-    companyName: 'Independiente',
-    economicNumber: '',
-    licenseType: 'Federal Tipo B',
-  };
+  return mapRowToUserProfile(fallbackRow);
 }
 
 export async function getCurrentUserProfile(): Promise<UserProfile | null> {
@@ -372,19 +397,24 @@ export function onAuthSessionChange(
   callback: (user: UserProfile | null, event?: string) => void
 ): () => void {
   if (!supabase) return () => {};
+  let active = true;
   const { data } = supabase.auth.onAuthStateChange((event, session) => {
     if (!session?.user) {
       callback(null, event);
       return;
     }
-    void loadSupabaseProfile(
-      session.user.id,
-      session.user.email || '',
-      session.user.user_metadata
-    ).then((profile) => callback(profile, event));
+    const { id, email, user_metadata } = session.user;
+    // Diferir la consulta PostgREST fuera del lock interno de Auth para garantizar rol authenticated
+    setTimeout(() => {
+      if (!active) return;
+      void loadSupabaseProfile(id, email || '', user_metadata).then((profile) => {
+        if (active) callback(profile, event);
+      });
+    }, 0);
   });
 
   return () => {
+    active = false;
     data.subscription.unsubscribe();
   };
 }
@@ -834,7 +864,7 @@ export async function upsertTruckProfile(
         .from('truck_profiles')
         .upsert(mapTruckProfileToRow(truck, markAsSelected, user), { onConflict: 'id' });
       if (truckErr) {
-        console.error('[Ruta Pesada · Supabase] Error guardando truck_profiles:', truckErr.message);
+        logSupabaseWriteIssue('truck_profiles', 'upsert', truckErr);
       }
 
       if (markAsSelected) {
@@ -843,11 +873,11 @@ export async function upsertTruckProfile(
           .update({ default_truck_id: truck.id, updated_at: new Date().toISOString() })
           .eq('id', user.id);
         if (profErr) {
-          console.error('[Ruta Pesada · Supabase] Error actualizando default_truck_id:', profErr.message);
+          logSupabaseWriteIssue('profiles', 'update', profErr);
         }
       }
-    } catch (err) {
-      console.error('[Ruta Pesada · Supabase] Excepción en upsertTruckProfile:', err);
+    } catch {
+      // Mantiene copia local si falla la red
     }
   } else if (user && !user.isGuest && markAsSelected) {
     void updateUserProfile({ id: user.id, defaultTruckId: truck.id });
@@ -1110,10 +1140,10 @@ export async function saveAuthorizedRoute(
         status: route.status,
       });
       if (error) {
-        console.error('[Ruta Pesada · Supabase] Error guardando authorized_routes:', error.message);
+        logSupabaseWriteIssue('authorized_routes', 'insert', error);
       }
-    } catch (err) {
-      console.error('[Ruta Pesada · Supabase] Excepción en saveAuthorizedRoute:', err);
+    } catch {
+      // Guardado local ya exitoso
     }
   }
 
@@ -1369,10 +1399,10 @@ export async function startTripRecord(
     try {
       const { error } = await supabase.from('trip_history').insert(mapTripRecordToRow(trip, user));
       if (error) {
-        console.error('[Ruta Pesada · Supabase] Error insertando trip_history:', error.message);
+        logSupabaseWriteIssue('trip_history', 'insert', error);
       }
-    } catch (err) {
-      console.error('[Ruta Pesada · Supabase] Excepción en startTripRecord:', err);
+    } catch {
+      // Guardado local ya exitoso
     }
   }
 
@@ -1409,17 +1439,17 @@ export async function finishTripRecord(
         .select('id');
 
       if (updateErr) {
-        console.error('[Ruta Pesada · Supabase] Error actualizando trip_history:', updateErr.message);
+        logSupabaseWriteIssue('trip_history', 'update', updateErr);
       } else if ((!updatedRows || updatedRows.length === 0) && row.user_id === user.id) {
         const { error: upsertErr } = await supabase
           .from('trip_history')
           .upsert(row, { onConflict: 'id' });
         if (upsertErr) {
-          console.error('[Ruta Pesada · Supabase] Error en upsert trip_history:', upsertErr.message);
+          logSupabaseWriteIssue('trip_history', 'upsert', upsertErr);
         }
       }
-    } catch (err) {
-      console.error('[Ruta Pesada · Supabase] Excepción en finishTripRecord:', err);
+    } catch {
+      // Guardado local ya exitoso
     }
   }
 

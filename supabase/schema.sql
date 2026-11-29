@@ -242,10 +242,14 @@ create index if not exists idx_truck_profiles_created_at on public.truck_profile
 create index if not exists idx_road_reports_created_at on public.road_reports (created_at desc);
 create index if not exists idx_authorized_routes_created_at on public.authorized_routes (created_at desc);
 
--- Permisos base para usuarios autenticados y lectura pública de reportes viales
-grant usage on schema public to anon, authenticated;
+-- Permisos base para usuarios autenticados, servicio y lectura pública de reportes viales
+grant usage on schema public to anon, authenticated, service_role;
+grant all on all tables in schema public to service_role;
 grant select, insert, update, delete on public.profiles, public.trip_history, public.truck_profiles, public.road_reports, public.authorized_routes to authenticated;
-grant select on public.road_reports to anon;
+grant select on public.road_reports, public.authorized_routes, public.truck_profiles to anon;
+grant execute on function public.is_fleet_admin() to anon, authenticated;
+grant execute on function public.my_company_name() to anon, authenticated;
+alter default privileges in schema public grant select, insert, update, delete on tables to authenticated;
 
 -- Habilitar Row Level Security (RLS)
 alter table public.profiles enable row level security;
@@ -406,3 +410,6 @@ begin
   alter publication supabase_realtime add table public.trip_history;
 exception when duplicate_object then null;
 end $$;
+
+-- Recargar caché de esquema y permisos de PostgREST inmediatamente
+notify pgrst, 'reload schema';
