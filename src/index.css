@@ -66,3 +66,23 @@
   background: transparent !important;
   border: none !important;
 }
+
+/* Smooth Heading-Up rotation stage for active turn-by-turn navigation */
+.map-rotate-stage {
+  will-change: transform;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Keeps map markers, labels, and badges upright while the road map rotates */
+.map-upright {
+  transform: rotate(var(--map-counter-rotation, 0deg));
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-rotate-stage,
+  .map-upright {
+    transition: none !important;
+  }
+}

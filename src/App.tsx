@@ -25,6 +25,8 @@ import {
   speakSpanish,
 } from './utils/routing';
 import {
+  computeBearingDegrees,
+  computePolylineBearing,
   computeRemainingKmFromIndex,
   findClosestPolylinePoint,
   haversineMeters,
@@ -158,14 +160,21 @@ export default function App() {
   const [truckProgressIndex, setTruckProgressIndex] = useState<number>(0);
   const [speedKmh, setSpeedKmh] = useState<number>(82);
   const [hasRealSpeed, setHasRealSpeed] = useState<boolean>(false);
+  const [gpsHeadingDeg, setGpsHeadingDeg] = useState<number | null>(null);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const prevGpsForHeadingRef = useRef<LatLng | null>(null);
   const [isOffRoute, setIsOffRoute] = useState<boolean>(false);
   const [hasArrivedDestination, setHasArrivedDestination] = useState<boolean>(false);
   const [proximityAlert, setProximityAlert] = useState<string | null>(null);
 
-  // Control de anuncios únicos por sesión de navegación
+  // Control de anuncios únicos y recálculo automático por desvío
   const announcedManeuverIdsRef = useRef<Set<string>>(new Set());
   const announcedProximityIdsRef = useRef<Set<string>>(new Set());
   const offRouteAnnouncedRef = useRef<boolean>(false);
+  const offRouteStreakRef = useRef<number>(0);
+  const lastAutoRecalcAtRef = useRef<number>(0);
+  const isRecalculatingRef = useRef<boolean>(false);
+  const recalcAbortRef = useRef<AbortController | null>(null);
   const arrivalAnnouncedRef = useRef<boolean>(false);
   const proximityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -297,6 +306,7 @@ export default function App() {
     return () => {
       if (editSaveTimerRef.current) clearTimeout(editSaveTimerRef.current);
       if (proximityTimerRef.current) clearTimeout(proximityTimerRef.current);
+      recalcAbortRef.current?.abort();
     };
   }, []);
 
@@ -308,6 +318,10 @@ export default function App() {
     setGpsCoords(nextCoords);
     setGpsSource('gps');
     setGpsNotice(null);
+
+    if (typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)) {
+      setGpsAccuracyMeters(pos.coords.accuracy);
+    }
 
     // Actualizar ancla de ruteo solo la primera vez o si el vehículo se movió >150m
     setGpsRouteAnchor((prevAnchor) => {
@@ -321,13 +335,33 @@ export default function App() {
       return prevAnchor;
     });
 
-    if (
-      typeof pos.coords.speed === 'number' &&
-      !Number.isNaN(pos.coords.speed) &&
-      pos.coords.speed >= 0
-    ) {
+    const rawSpeedMs =
+      typeof pos.coords.speed === 'number' && !Number.isNaN(pos.coords.speed) && pos.coords.speed >= 0
+        ? pos.coords.speed
+        : null;
+
+    if (rawSpeedMs !== null) {
       setHasRealSpeed(true);
-      setSpeedKmh(Math.round(pos.coords.speed * 3.6));
+      setSpeedKmh(Math.round(rawSpeedMs * 3.6));
+    }
+
+    // Calcular rumbo real (heading GPS del dispositivo o rumbo geodésico entre 2 lecturas >= 7m)
+    const prevHeadingPt = prevGpsForHeadingRef.current;
+    const movedMeters = prevHeadingPt ? haversineMeters(prevHeadingPt, nextCoords) : 0;
+
+    if (
+      typeof pos.coords.heading === 'number' &&
+      !Number.isNaN(pos.coords.heading) &&
+      pos.coords.heading >= 0 &&
+      ((rawSpeedMs !== null && rawSpeedMs >= 1.4) || movedMeters >= 6)
+    ) {
+      setGpsHeadingDeg(pos.coords.heading);
+      prevGpsForHeadingRef.current = nextCoords;
+    } else if (!prevHeadingPt) {
+      prevGpsForHeadingRef.current = nextCoords;
+    } else if (movedMeters >= 7) {
+      setGpsHeadingDeg(computeBearingDegrees(prevHeadingPt, nextCoords));
+      prevGpsForHeadingRef.current = nextCoords;
     }
 
     // Reverse geocoding con HERE solo cuando la posición cambia > ~500m
@@ -450,7 +484,70 @@ export default function App() {
     avoidTolls,
   ]);
 
-  // Navegación GPS real: avance automático, cambio de maniobra, desvío (>180m), llegada (<250m) y alertas de proximidad (<1km)
+  const handleRecalculateFromGps = useCallback(
+    async (isAutomatic = false) => {
+      if (isRecalculatingRef.current) return;
+      isRecalculatingRef.current = true;
+      lastAutoRecalcAtRef.current = Date.now();
+      recalcAbortRef.current?.abort();
+      const controller = new AbortController();
+      recalcAbortRef.current = controller;
+
+      setGpsRouteAnchor(gpsCoords);
+      setIsCalculatingRoute(true);
+
+      if (isAutomatic && voiceEnabled && !offRouteAnnouncedRef.current) {
+        offRouteAnnouncedRef.current = true;
+        speakSpanish('Desvío detectado. Recalculando ruta automáticamente.', true);
+      }
+
+      try {
+        const recalculated = await computeTruckRoutes(
+          gpsCoords,
+          selectedDestination,
+          selectedTruck,
+          routingMode,
+          activeOriginName,
+          { avoidTolls, signal: controller.signal }
+        );
+        if (controller.signal.aborted) return;
+
+        setRoutes(recalculated);
+        setSelectedRouteIndex(0);
+        setTruckProgressIndex(0);
+        setManeuverStepIndex(0);
+        setIsOffRoute(false);
+        offRouteStreakRef.current = 0;
+        offRouteAnnouncedRef.current = false;
+        announcedManeuverIdsRef.current.clear();
+
+        if (voiceEnabled) {
+          const primary = recalculated[0];
+          if (primary && !primary.safe && primary.alertMessage) {
+            speakSpanish(`Ruta recalculada. Atención: ${primary.alertMessage}`, true);
+          } else {
+            speakSpanish('Ruta recalculada desde su ubicación actual.', true);
+          }
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+      } finally {
+        isRecalculatingRef.current = false;
+        setIsCalculatingRoute(false);
+      }
+    },
+    [
+      gpsCoords,
+      selectedDestination,
+      selectedTruck,
+      routingMode,
+      activeOriginName,
+      avoidTolls,
+      voiceEnabled,
+    ]
+  );
+
+  // Navegación GPS real: avance automático, cambio de maniobra, desvío y recálculo automático, llegada (<250m) y alertas de proximidad (<1km)
   useEffect(() => {
     if (view !== 'navigate' || gpsSource !== 'gps' || !route.polyline.length) return;
 
@@ -472,17 +569,32 @@ export default function App() {
       route.polyline
     );
 
-    // 1) Detección de desvío / fuera de ruta (>180 metros)
-    if (distanceMeters > 180) {
+    // 1) Detección exacta de desvío sobre segmento + recálculo automático (estilo Google Maps)
+    const offRouteThresholdM = Math.max(75, Math.min(140, (gpsAccuracyMeters ?? 25) * 1.6));
+    const AUTO_RECALC_COOLDOWN_MS = 12000;
+
+    if (distanceMeters > offRouteThresholdM) {
       setIsOffRoute(true);
-      if (!offRouteAnnouncedRef.current) {
+      offRouteStreakRef.current += 1;
+
+      const now = Date.now();
+      const cooldownElapsed = now - lastAutoRecalcAtRef.current >= AUTO_RECALC_COOLDOWN_MS;
+      const shouldAutoRecalc =
+        !isRecalculatingRef.current &&
+        cooldownElapsed &&
+        (offRouteStreakRef.current >= 2 || distanceMeters > offRouteThresholdM * 1.5);
+
+      if (shouldAutoRecalc) {
+        void handleRecalculateFromGps(true);
+      } else if (!offRouteAnnouncedRef.current && !isRecalculatingRef.current) {
         offRouteAnnouncedRef.current = true;
         if (voiceEnabled) {
-          speakSpanish('Fuera de ruta. Presione recalcular para trazar una nueva ruta.', true);
+          speakSpanish('Desvío detectado. Recalculando ruta automáticamente.', true);
         }
       }
     } else {
       setIsOffRoute(false);
+      offRouteStreakRef.current = 0;
       offRouteAnnouncedRef.current = false;
       setTruckProgressIndex(closestIdx);
 
@@ -567,7 +679,16 @@ export default function App() {
         break;
       }
     }
-  }, [view, gpsSource, gpsCoords, route, incidents, voiceEnabled]);
+  }, [
+    view,
+    gpsSource,
+    gpsCoords,
+    gpsAccuracyMeters,
+    route,
+    incidents,
+    voiceEnabled,
+    handleRecalculateFromGps,
+  ]);
 
   const announceRoute = useCallback(
     (isSafe: boolean, alertMsg?: string) => {
@@ -798,6 +919,8 @@ export default function App() {
     announcedManeuverIdsRef.current.clear();
     announcedProximityIdsRef.current.clear();
     offRouteAnnouncedRef.current = false;
+    offRouteStreakRef.current = 0;
+    lastAutoRecalcAtRef.current = 0;
     arrivalAnnouncedRef.current = false;
     setIsOffRoute(false);
     setHasArrivedDestination(false);
@@ -1014,6 +1137,8 @@ export default function App() {
     announcedManeuverIdsRef.current.clear();
     announcedProximityIdsRef.current.clear();
     offRouteAnnouncedRef.current = false;
+    offRouteStreakRef.current = 0;
+    lastAutoRecalcAtRef.current = 0;
     arrivalAnnouncedRef.current = false;
     setIsOffRoute(false);
     setHasArrivedDestination(false);
@@ -1127,32 +1252,15 @@ export default function App() {
     await deleteTripRecord(tripId);
   };
 
-  const handleRecalculateFromGps = async () => {
-    setGpsRouteAnchor(gpsCoords);
-    setIsCalculatingRoute(true);
-    try {
-      const recalculated = await computeTruckRoutes(
-        gpsCoords,
-        selectedDestination,
-        selectedTruck,
-        routingMode,
-        activeOriginName,
-        { avoidTolls }
-      );
-      setRoutes(recalculated);
-      setSelectedRouteIndex(0);
-      setTruckProgressIndex(0);
-      setManeuverStepIndex(0);
-      setIsOffRoute(false);
-      offRouteAnnouncedRef.current = false;
-      announcedManeuverIdsRef.current.clear();
-      if (voiceEnabled) {
-        speakSpanish('Ruta recalculada desde su ubicación actual.', true);
-      }
-    } finally {
-      setIsCalculatingRoute(false);
+  // Rumbo activo para mantener el camino siempre vertical (Rumbo Arriba): GPS real en movimiento o rumbo de la polilínea
+  const activeHeadingDeg = useMemo(() => {
+    const polylineBearing = computePolylineBearing(route.polyline, truckProgressIndex, 80);
+    if (gpsSource === 'gps' && gpsHeadingDeg !== null && (speedKmh >= 5 || isOffRoute)) {
+      return gpsHeadingDeg;
     }
-  };
+    if (polylineBearing !== null) return polylineBearing;
+    return gpsHeadingDeg ?? 0;
+  }, [route.polyline, truckProgressIndex, gpsSource, gpsHeadingDeg, speedKmh, isOffRoute]);
 
   const handleAdvanceStep = useCallback(() => {
     if (route.maneuvers.length > 1) {
@@ -1351,6 +1459,7 @@ export default function App() {
           incidents={incidents}
           truckProgressIndex={truckProgressIndex}
           maneuverStepIndex={maneuverStepIndex}
+          headingDeg={activeHeadingDeg}
           speedKmh={speedKmh}
           remainingKm={remainingKm}
           remainingMinutes={remainingMinutes}
@@ -1363,7 +1472,7 @@ export default function App() {
           hasArrivedDestination={hasArrivedDestination}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
           onAdvanceStep={handleAdvanceStep}
-          onRecalculateFromGps={handleRecalculateFromGps}
+          onRecalculateFromGps={() => void handleRecalculateFromGps(false)}
           onRecenterGps={requestGeolocation}
           onFinishTrip={handleFinishTrip}
           onSubmitIncident={handleSubmitIncident}

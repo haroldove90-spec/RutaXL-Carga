@@ -50,6 +50,7 @@ interface NavigationOverlayProps {
   incidents: IncidentReport[];
   truckProgressIndex: number;
   maneuverStepIndex: number;
+  headingDeg?: number;
   speedKmh: number;
   remainingKm: number;
   remainingMinutes: number;
@@ -131,13 +132,32 @@ function formatDrivingTimer(totalMinutes: number): string {
   return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
 }
 
-function formatManeuverDistance(meters: number | null): string | null {
+function formatManeuverDistanceCompact(meters: number | null): string | null {
   if (meters === null || !Number.isFinite(meters) || meters < 0) return null;
   if (meters < 1000) {
     const rounded = Math.max(10, Math.round(meters / 10) * 10);
-    return `En ${rounded} m`;
+    return `${rounded} m`;
   }
-  return `En ${(meters / 1000).toFixed(1)} km`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function formatRemainingDuration(minutes: number): string {
+  if (minutes < 60) return `${Math.max(1, Math.round(minutes))} min`;
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function compactManeuverInstruction(raw: string): string {
+  return raw
+    .replace(/\.\s*(Siga|Continúe|Continue)\s+durante\s+[^.]+\.?/gi, '')
+    .replace(/\bAvenida\b/g, 'Av.')
+    .replace(/\bBoulevard\b/g, 'Blvd.')
+    .replace(/\bCalzada\b/g, 'Calz.')
+    .replace(/\bPeriférico\b/g, 'Perif.')
+    .replace(/\bCarretera\b/g, 'Carr.')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
@@ -148,6 +168,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   incidents,
   truckProgressIndex,
   maneuverStepIndex,
+  headingDeg = 0,
   speedKmh,
   remainingKm,
   remainingMinutes,
@@ -169,6 +190,7 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   const [selectedIncidentType, setSelectedIncidentType] = useState<IncidentType>('puente_bajo');
   const [comment, setComment] = useState('');
   const [confirmationToast, setConfirmationToast] = useState<string | null>(null);
+  const [isBannerExpanded, setIsBannerExpanded] = useState(false);
 
   // Monitor de horas de conducción continua (NOM-087-SCT-2-2017)
   const [nom87StartMs, setNom87StartMs] = useState<number>(() =>
@@ -285,11 +307,24 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
     direction: 'straight',
     exitLabel: route.highwaySummary,
   };
+  const nextManeuver: ManeuverStep | null = route.maneuvers[maneuverIndex + 1] || null;
 
-  // Cálculo del arco del velocímetro (0–110 km/h)
+  const compactDistance =
+    formatManeuverDistanceCompact(distanceToNextManeuverMeters) ||
+    (currentManeuver.distanceKm > 0
+      ? currentManeuver.distanceKm < 1
+        ? `${Math.max(10, Math.round(currentManeuver.distanceKm * 1000))} m`
+        : `${currentManeuver.distanceKm.toFixed(1)} km`
+      : null);
+
+  const displayedInstruction = isBannerExpanded
+    ? currentManeuver.instruction
+    : compactManeuverInstruction(currentManeuver.instruction);
+
+  // Cálculo del arco compacto del velocímetro (0–110 km/h)
   const maxSpeed = 110;
   const speedRatio = Math.min(1, Math.max(0, speedKmh / maxSpeed));
-  const arcRadius = 46;
+  const arcRadius = 24;
   const arcCircumference = 2 * Math.PI * arcRadius;
   const visibleArcLength = arcCircumference * 0.75;
   const dashOffset = visibleArcLength * (1 - speedRatio);
@@ -321,16 +356,16 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   };
 
   const renderDirectionIcon = (dir: ManeuverStep['direction']) => {
-    const cls = 'w-10 h-10 sm:w-12 sm:h-12 text-[#0E1820] shrink-0';
-    if (dir === 'left') return <CornerUpLeft className={cls} strokeWidth={2.8} />;
-    if (dir === 'right') return <CornerUpRight className={cls} strokeWidth={2.8} />;
-    if (dir === 'merge') return <GitMerge className={cls} strokeWidth={2.8} />;
-    return <ArrowUp className={cls} strokeWidth={2.8} />;
+    const cls = 'w-6 h-6 sm:w-7 sm:h-7 text-[#0E1820] shrink-0';
+    if (dir === 'left') return <CornerUpLeft className={cls} strokeWidth={2.9} />;
+    if (dir === 'right') return <CornerUpRight className={cls} strokeWidth={2.9} />;
+    if (dir === 'merge') return <GitMerge className={cls} strokeWidth={2.9} />;
+    return <ArrowUp className={cls} strokeWidth={2.9} />;
   };
 
   return (
     <div className="relative h-[100dvh] w-full bg-[#0E1820] overflow-hidden">
-      {/* Mapa de navegación a pantalla completa */}
+      {/* Mapa de navegación a pantalla completa con auto-giro vertical */}
       <div className="absolute inset-0">
         <LeafletMap
           center={origin}
@@ -340,77 +375,95 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
           incidents={incidents}
           isNavigating={true}
           truckProgressIndex={truckProgressIndex}
+          headingDeg={headingDeg}
           onRecenter={onRecenterGps}
         />
       </div>
 
-      {/* Indicador grande de próxima maniobra en la parte superior (alto contraste #7ED21B + #0E1820) */}
-      <header className="absolute top-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none space-y-2">
-        <div className="max-w-xl mx-auto lg:mx-0 pointer-events-auto rounded-2xl overflow-hidden shadow-2xl border border-[#7ED21B]/50">
-          <div className="bg-[#7ED21B] px-4 py-3.5 sm:px-5 sm:py-4 flex items-center gap-3.5">
-            {renderDirectionIcon(currentManeuver.direction)}
-            <div className="flex-1 min-w-0">
-              <p className="font-display text-2xl sm:text-3xl font-bold text-[#0E1820] leading-tight tracking-wide">
-                {currentManeuver.instruction}
+      {/* Tarjeta superior compacta de próxima maniobra (minimiza obstrucción sobre el mapa) */}
+      <header className="absolute top-0 left-0 right-0 z-[500] px-2.5 pt-2.5 sm:px-4 sm:pt-3 pointer-events-none space-y-1.5">
+        <div className="max-w-lg mx-auto lg:mx-0 pointer-events-auto rounded-2xl overflow-hidden shadow-2xl border border-[#7ED21B]/50">
+          <div className="bg-[#7ED21B] px-3 py-2 sm:px-3.5 sm:py-2.5 flex items-center gap-2.5">
+            {/* Flecha + distancia directa en bloque compacto */}
+            <button
+              type="button"
+              onClick={() => setIsBannerExpanded((prev) => !prev)}
+              aria-label="Expandir o contraer indicación"
+              className="flex flex-col items-center justify-center min-w-[54px] shrink-0 cursor-pointer text-left"
+            >
+              {renderDirectionIcon(currentManeuver.direction)}
+              {compactDistance && (
+                <span className="font-mono text-[11px] font-extrabold text-[#0E1820] leading-none mt-0.5 tabular-nums whitespace-nowrap">
+                  {compactDistance}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsBannerExpanded((prev) => !prev)}
+              className="flex-1 min-w-0 text-left cursor-pointer"
+            >
+              <p
+                className={`font-sans text-[15px] sm:text-base font-extrabold text-[#0E1820] leading-snug tracking-tight ${
+                  isBannerExpanded ? '' : 'line-clamp-2'
+                }`}
+              >
+                {displayedInstruction}
               </p>
-            </div>
+            </button>
+
             <button
               type="button"
               onClick={onToggleVoice}
               aria-label={voiceEnabled ? 'Silenciar voz' : 'Activar voz'}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[#0E1820]/15 hover:bg-[#0E1820]/25 text-[#0E1820] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-[#0E1820]/15 hover:bg-[#0E1820]/25 text-[#0E1820] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
               {voiceEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
             </button>
           </div>
-          <div className="bg-[#14222D] px-4 py-2 text-xs sm:text-sm font-medium text-slate-100 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {formatManeuverDistance(distanceToNextManeuverMeters) && (
-                <span className="font-mono font-bold text-[#7ED21B] bg-[#7ED21B]/15 border border-[#7ED21B]/40 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 tabular-nums">
-                  {formatManeuverDistance(distanceToNextManeuverMeters)}
-                </span>
-              )}
-              <span className="truncate">{currentManeuver.subInstruction}</span>
-            </div>
+
+          {/* Franja inferior ultradelgada con siguiente maniobra / vía (sin píldoras) */}
+          <div className="bg-[#14222D]/95 px-3 py-1 text-[11px] text-slate-200 flex items-center justify-between gap-2">
+            <span className="truncate">
+              {nextManeuver
+                ? `Luego: ${compactManeuverInstruction(nextManeuver.instruction)}`
+                : currentManeuver.subInstruction}
+            </span>
             <span className="font-mono text-[#FDBE20] font-semibold whitespace-nowrap shrink-0">
               {currentManeuver.exitLabel}
             </span>
           </div>
         </div>
 
-        {/* Banner de desvío / fuera de ruta con recálculo de un toque */}
-        {isOffRoute && (
+        {/* Alerta compacta de desvío + recálculo automático en curso */}
+        {(isOffRoute || isRecalculating) && (
           <div
             role="alert"
-            className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#281314]/95 backdrop-blur-md border-2 border-[#E97F35] rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between gap-3"
+            className="max-w-lg mx-auto lg:mx-0 pointer-events-auto bg-[#281314]/95 backdrop-blur-md border border-[#E97F35] rounded-xl px-3 py-2 shadow-xl flex items-center justify-between gap-2.5"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <AlertTriangle className="w-5 h-5 text-[#E97F35] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-white leading-tight">Fuera de ruta</p>
-                <p className="text-xs text-slate-200 truncate">
-                  Te alejaste del trazo seguro para tu unidad
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={isRecalculating}
-              onClick={onRecalculateFromGps}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#E97F35] hover:bg-[#D76E25] disabled:opacity-70 text-[#0E1820] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
+            <div className="flex items-center gap-2 min-w-0">
               {isRecalculating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Recalculando...</span>
-                </>
+                <Loader2 className="w-4 h-4 text-[#FDBE20] animate-spin shrink-0" />
               ) : (
-                <>
-                  <RefreshCw className="w-4 h-4" />
-                  <span>Recalcular</span>
-                </>
+                <AlertTriangle className="w-4 h-4 text-[#E97F35] shrink-0" />
               )}
-            </button>
+              <p className="text-xs font-semibold text-white truncate">
+                {isRecalculating
+                  ? 'Desvío detectado · Recalculando ruta automáticamente...'
+                  : 'Fuera de ruta · Recálculo automático activo'}
+              </p>
+            </div>
+            {!isRecalculating && (
+              <button
+                type="button"
+                onClick={onRecalculateFromGps}
+                className="min-h-[34px] px-2.5 rounded-lg bg-[#E97F35] hover:bg-[#D76E25] text-[#0E1820] text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Recalcular</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -418,23 +471,18 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         {isNom87RestDue && (
           <div
             role="alert"
-            className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#14222D]/95 backdrop-blur-md border-2 border-[#FDBE20] rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between gap-3"
+            className="max-w-lg mx-auto lg:mx-0 pointer-events-auto bg-[#14222D]/95 backdrop-blur-md border border-[#FDBE20] rounded-xl px-3 py-2 shadow-xl flex items-center justify-between gap-2.5"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Coffee className="w-5 h-5 text-[#FDBE20] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#FDBE20] leading-tight">
-                  Pausa NOM-087 recomendada (5h continuas)
-                </p>
-                <p className="text-xs text-slate-200 truncate">
-                  Detente en un paradero seguro 30 min para descanso
-                </p>
-              </div>
+            <div className="flex items-center gap-2 min-w-0">
+              <Coffee className="w-4 h-4 text-[#FDBE20] shrink-0" />
+              <p className="text-xs font-semibold text-[#FDBE20] truncate">
+                Pausa NOM-087 (5h) · Descansa 30 min en paradero seguro
+              </p>
             </div>
             <button
               type="button"
               onClick={handleRegisterRestBreak}
-              className="min-h-[40px] px-3 rounded-xl bg-[#FDBE20] hover:bg-[#ECA90E] text-[#0E1820] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#FDBE20] hover:bg-[#ECA90E] text-[#0E1820] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
             >
               Ya descansé
             </button>
@@ -445,140 +493,142 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
         {proximityAlert && (
           <div
             role="status"
-            className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#14222D]/95 backdrop-blur-md border-2 border-[#E97F35] text-[#FDBE20] rounded-2xl px-4 py-3 text-sm font-semibold flex items-center gap-2.5 shadow-2xl"
+            className="max-w-lg mx-auto lg:mx-0 pointer-events-auto bg-[#14222D]/95 backdrop-blur-md border border-[#E97F35] text-[#FDBE20] rounded-xl px-3 py-2 text-xs font-semibold flex items-center gap-2 shadow-xl"
           >
-            <TriangleAlert className="w-5 h-5 text-[#E97F35] shrink-0" />
-            <span className="leading-snug">{proximityAlert}</span>
+            <TriangleAlert className="w-4 h-4 text-[#E97F35] shrink-0" />
+            <span className="leading-snug truncate">{proximityAlert}</span>
           </div>
         )}
 
         {confirmationToast && (
-          <div className="max-w-xl mx-auto lg:mx-0 pointer-events-auto bg-[#14222D]/95 border border-[#7ED21B]/60 text-[#D9F99D] rounded-xl px-4 py-2.5 text-sm font-medium flex items-center gap-2 shadow-xl">
-            <CheckCircle2 className="w-5 h-5 text-[#7ED21B] shrink-0" />
-            <span>{confirmationToast}</span>
+          <div className="max-w-lg mx-auto lg:mx-0 pointer-events-auto bg-[#14222D]/95 border border-[#7ED21B]/60 text-[#D9F99D] rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 shadow-xl">
+            <CheckCircle2 className="w-4 h-4 text-[#7ED21B] shrink-0" />
+            <span className="truncate">{confirmationToast}</span>
           </div>
         )}
       </header>
 
-      {/* Botón flotante naranja (FAB) con ícono "+" para reportar incidencias */}
+      {/* Botón flotante naranja (FAB) con ícono "+" para reportar incidencias — alineado sobre Brújula y Recentrar */}
       <button
         type="button"
         onClick={() => setIsReportModalOpen(true)}
         aria-label="Reportar incidencia vial"
-        className="fixed right-4 bottom-[318px] sm:bottom-[324px] lg:bottom-24 lg:right-6 z-[520] w-16 h-16 rounded-full bg-[#E97F35] hover:bg-[#D76E25] active:scale-95 text-[#0E1820] shadow-[0_10px_30px_rgba(233,127,53,0.45)] border-2 border-[#FDBE20] flex items-center justify-center transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FDBE20]"
+        className="fixed right-3.5 bottom-[244px] sm:bottom-[250px] lg:bottom-[132px] lg:right-6 z-[520] w-13 h-13 rounded-full bg-[#E97F35] hover:bg-[#D76E25] active:scale-95 text-[#0E1820] shadow-[0_8px_24px_rgba(233,127,53,0.45)] border-2 border-[#FDBE20] flex items-center justify-center transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#FDBE20]"
       >
-        <Plus className="w-8 h-8" strokeWidth={3} />
+        <Plus className="w-7 h-7" strokeWidth={3} />
       </button>
 
-      {/* Panel inferior de telemetría en cabina */}
-      <footer className="absolute bottom-0 left-0 right-0 z-[500] p-3 sm:p-4 pointer-events-none">
-        <div className="max-w-xl mx-auto lg:mx-0 lg:w-[440px] pointer-events-auto bg-[#14222D]/95 backdrop-blur-md border border-[#243949] rounded-3xl p-3.5 shadow-2xl space-y-2.5">
-          <div className="grid grid-cols-2 gap-3 items-center">
-            {/* Velocímetro circular */}
-            <div className="bg-[#1A2C3A] border border-[#243949] rounded-2xl p-2.5 flex items-center justify-center">
-              <div className="relative w-28 h-24 flex items-center justify-center">
-                <svg
-                  viewBox="0 0 112 112"
-                  className="w-28 h-28 -rotate-[225deg]"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="56"
-                    cy="56"
-                    r={arcRadius}
-                    fill="none"
-                    stroke="#243949"
-                    strokeWidth="7"
-                    strokeDasharray={`${visibleArcLength} ${arcCircumference}`}
-                    strokeLinecap="round"
-                  />
-                  <circle
-                    cx="56"
-                    cy="56"
-                    r={arcRadius}
-                    fill="none"
-                    stroke={speedKmh > 85 ? '#ef4444' : '#E97F35'}
-                    strokeWidth="7"
-                    strokeDasharray={`${visibleArcLength} ${arcCircumference}`}
-                    strokeDashoffset={dashOffset}
-                    strokeLinecap="round"
-                    className="transition-all duration-300"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pt-1">
-                  <span className="font-display text-4xl font-bold text-white leading-none tabular-nums">
-                    {speedKmh}
-                  </span>
-                  <span className="text-xs text-slate-300 font-medium mt-0.5">km/h</span>
-                  <Truck className="w-4 h-4 text-[#E97F35] mt-0.5" aria-hidden="true" />
-                </div>
+      {/* Barra inferior compacta de telemetría en cabina (libera >75% del mapa) */}
+      <footer className="absolute bottom-0 left-0 right-0 z-[500] px-2.5 pb-2.5 pt-1 sm:px-4 sm:pb-3 pointer-events-none">
+        <div className="max-w-lg mx-auto lg:mx-0 lg:w-[440px] pointer-events-auto bg-[#14222D]/95 backdrop-blur-md border border-[#243949] rounded-2xl px-3 py-2 shadow-2xl space-y-1.5">
+          {/* Fila 1: Velocímetro compacto + ETA/Distancia + Acciones */}
+          <div className="flex items-center justify-between gap-2.5">
+            {/* Mini velocímetro circular de alta lectura */}
+            <div className="relative w-14 h-14 flex items-center justify-center shrink-0">
+              <svg
+                viewBox="0 0 60 60"
+                className="w-14 h-14 -rotate-[225deg]"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="30"
+                  cy="30"
+                  r={arcRadius}
+                  fill="none"
+                  stroke="#243949"
+                  strokeWidth="4.5"
+                  strokeDasharray={`${visibleArcLength} ${arcCircumference}`}
+                  strokeLinecap="round"
+                />
+                <circle
+                  cx="30"
+                  cy="30"
+                  r={arcRadius}
+                  fill="none"
+                  stroke={speedKmh > 85 ? '#ef4444' : '#E97F35'}
+                  strokeWidth="4.5"
+                  strokeDasharray={`${visibleArcLength} ${arcCircumference}`}
+                  strokeDashoffset={dashOffset}
+                  strokeLinecap="round"
+                  className="transition-all duration-300"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pt-0.5">
+                <span className="font-display text-xl font-bold text-white leading-none tabular-nums">
+                  {speedKmh}
+                </span>
+                <span className="text-[9px] text-slate-300 font-medium leading-none mt-0.5">
+                  km/h
+                </span>
               </div>
             </div>
 
-            {/* Tarjeta ETA */}
-            <div className="bg-[#1A2C3A] border border-[#243949] rounded-2xl p-3.5 h-full flex flex-col items-center justify-center text-center">
-              <span className="text-xs font-medium text-[#FDBE20]">ETA</span>
-              <span className="font-display text-4xl font-bold text-white leading-tight tabular-nums mt-0.5">
-                {formatEtaTime(remainingMinutes)}
-              </span>
-              <span className="text-xs text-slate-300 mt-0.5">Llegada estimada</span>
+            {/* ETA + distancia y tiempo restante */}
+            <div className="flex-1 min-w-0">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-display text-2xl sm:text-[26px] font-bold text-white leading-none tabular-nums">
+                  {formatEtaTime(remainingMinutes)}
+                </span>
+                <span className="text-[11px] font-semibold text-[#FDBE20]">ETA</span>
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums truncate">
+                <Truck className="w-3.5 h-3.5 text-[#7ED21B] shrink-0" aria-hidden="true" />
+                <span>{remainingKm} km</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatRemainingDuration(remainingMinutes)}</span>
+              </div>
+            </div>
+
+            {/* Botones de cabina (Avanzar tramo + Finalizar) */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onAdvanceStep}
+                title="Simular siguiente tramo"
+                aria-label="Avanzar al siguiente tramo"
+                className="min-w-[42px] min-h-[42px] rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <StepForward className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsFinishModalOpen(true)}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#E97F35]/20 hover:bg-[#E97F35]/30 border border-[#E97F35]/60 text-[#FDBE20] font-bold text-xs sm:text-sm whitespace-nowrap cursor-pointer transition-colors"
+              >
+                Finalizar
+              </button>
             </div>
           </div>
 
-          {/* Monitor discreto NOM-087 + señal GPS/SIM */}
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#0E1820] border border-[#243949] text-xs">
+          {/* Fila 2: Línea ultradelgada NOM-087 + modo GPS/SIM (texto limpio sin cápsulas) */}
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#243949]/80 text-[11px]">
             <span className="flex items-center gap-1.5 text-slate-300 font-mono tabular-nums min-w-0 truncate">
               <Clock
                 className={`w-3.5 h-3.5 shrink-0 ${
                   isNom87RestDue ? 'text-[#FDBE20]' : 'text-[#7ED21B]'
                 }`}
               />
-              <span className="truncate">NOM-087 · {formatDrivingTimer(drivingMinutes)} / 05:00</span>
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
+              <span className="truncate">
+                NOM-087 · {formatDrivingTimer(drivingMinutes)} / 05:00
+              </span>
+              <span aria-hidden="true" className="text-slate-500">
+                ·
+              </span>
               <span
-                className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                  gpsSource === 'gps'
-                    ? 'bg-[#7ED21B]/15 text-[#7ED21B]'
-                    : 'bg-[#FDBE20]/15 text-[#FDBE20]'
+                className={`font-bold ${
+                  gpsSource === 'gps' ? 'text-[#7ED21B]' : 'text-[#FDBE20]'
                 }`}
               >
                 {gpsSource === 'gps' ? 'GPS' : 'SIM'}
               </span>
-              <button
-                type="button"
-                onClick={handleRegisterRestBreak}
-                className="text-[11px] font-bold text-[#FDBE20] hover:text-[#FFE07D] cursor-pointer whitespace-nowrap"
-              >
-                Pausa 30m
-              </button>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#1A2C3A] border border-[#243949] flex items-center justify-between">
-              <span className="text-sm font-medium text-slate-300">Restan:</span>
-              <span className="font-mono text-base font-bold text-white tabular-nums">
-                {remainingKm} km
-              </span>
-            </div>
-
+            </span>
             <button
               type="button"
-              onClick={onAdvanceStep}
-              title="Simular siguiente tramo"
-              aria-label="Avanzar al siguiente tramo"
-              className="min-w-[48px] min-h-[48px] px-3 rounded-xl bg-[#1A2C3A] hover:bg-[#243949] border border-[#243949] text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+              onClick={handleRegisterRestBreak}
+              className="text-[11px] font-bold text-[#FDBE20] hover:text-[#FFE07D] cursor-pointer whitespace-nowrap shrink-0"
             >
-              <StepForward className="w-5 h-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsFinishModalOpen(true)}
-              className="min-h-[48px] px-4 rounded-xl bg-[#E97F35]/20 hover:bg-[#E97F35]/30 border border-[#E97F35]/60 text-[#FDBE20] font-bold text-sm whitespace-nowrap cursor-pointer transition-colors"
-            >
-              Finalizar
+              Pausa 30m
             </button>
           </div>
         </div>
