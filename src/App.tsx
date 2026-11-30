@@ -110,11 +110,9 @@ export default function App() {
   const [gpsNotice, setGpsNotice] = useState<string | null>(null);
   const lastGeocodedRef = useRef<string>('');
 
-  // Inicia en "Mi ubicación GPS actual" para usar la posición real del operador
+  // Inicia en "Mi ubicación GPS actual" sin destino predeterminado hasta que el usuario asigne su viaje
   const [selectedOrigin, setSelectedOrigin] = useState<OriginOption>(MEXICAN_ORIGINS[0]);
-  const [selectedDestination, setSelectedDestination] = useState<DestinationOption>(
-    MEXICAN_DESTINATIONS[0]
-  );
+  const [selectedDestination, setSelectedDestination] = useState<DestinationOption | null>(null);
   const [routingMode, setRoutingMode] = useState<RoutingMode>(hasHereApiKey ? 'here' : 'demo');
   const [avoidTolls, setAvoidTolls] = useState<boolean>(false);
   const [isCalculatingRoute, setIsCalculatingRoute] = useState<boolean>(false);
@@ -134,18 +132,10 @@ export default function App() {
       ? `Mi ubicación · ${gpsPlaceLabel}`
       : selectedOrigin.name;
 
-  // Rutas alternas y ruta seleccionada
-  const [routes, setRoutes] = useState<RouteResult[]>(() =>
-    simulatedRoutingAlternatives(
-      DEFAULT_ORIGIN,
-      MEXICAN_DESTINATIONS[0],
-      predefinedTrucks[1],
-      MEXICAN_ORIGINS[0].name,
-      false
-    )
-  );
+  // Rutas alternas y ruta seleccionada (vacías hasta que el usuario asigne un destino)
+  const [routes, setRoutes] = useState<RouteResult[]>([]);
   const [selectedRouteIndex, setSelectedRouteIndex] = useState<number>(0);
-  const route = routes[selectedRouteIndex] || routes[0];
+  const route: RouteResult | null = routes[selectedRouteIndex] || routes[0] || null;
 
   // Reportes en carretera (`road_reports`), rutas autorizadas (`authorized_routes`) e historial (`trip_history`)
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
@@ -176,6 +166,7 @@ export default function App() {
   const isRecalculatingRef = useRef<boolean>(false);
   const recalcAbortRef = useRef<AbortController | null>(null);
   const arrivalAnnouncedRef = useRef<boolean>(false);
+  const arrivalStreakRef = useRef<number>(0);
   const proximityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 1. Verificar sesión de usuario al iniciar (Supabase Auth o respaldo local)
@@ -418,9 +409,16 @@ export default function App() {
     };
   }, [applyGpsPosition, handleGpsError]);
 
-  // Fuente única de cálculo de rutas (elimina llamadas duplicadas y cancela solicitudes viejas con AbortController)
+  // Fuente única de cálculo de rutas (solo calcula cuando el usuario ya asignó un destino)
   useEffect(() => {
     if (view !== 'map') return;
+
+    if (!selectedDestination) {
+      setRoutes([]);
+      setSelectedRouteIndex(0);
+      setIsCalculatingRoute(false);
+      return;
+    }
 
     const controller = new AbortController();
     let isCurrent = true;
@@ -470,9 +468,9 @@ export default function App() {
     routingOriginCoords.lat,
     routingOriginCoords.lng,
     selectedOrigin.id,
-    selectedDestination.id,
-    selectedDestination.coords.lat,
-    selectedDestination.coords.lng,
+    selectedDestination?.id,
+    selectedDestination?.coords.lat,
+    selectedDestination?.coords.lng,
     selectedTruck.id,
     selectedTruck.height,
     selectedTruck.width,
@@ -486,7 +484,7 @@ export default function App() {
 
   const handleRecalculateFromGps = useCallback(
     async (isAutomatic = false) => {
-      if (isRecalculatingRef.current) return;
+      if (!selectedDestination || isRecalculatingRef.current) return;
       isRecalculatingRef.current = true;
       lastAutoRecalcAtRef.current = Date.now();
       recalcAbortRef.current?.abort();
@@ -517,8 +515,11 @@ export default function App() {
         setTruckProgressIndex(0);
         setManeuverStepIndex(0);
         setIsOffRoute(false);
+        setHasArrivedDestination(false);
         offRouteStreakRef.current = 0;
         offRouteAnnouncedRef.current = false;
+        arrivalStreakRef.current = 0;
+        arrivalAnnouncedRef.current = false;
         announcedManeuverIdsRef.current.clear();
 
         if (voiceEnabled) {
@@ -547,27 +548,48 @@ export default function App() {
     ]
   );
 
-  // Navegación GPS real: avance automático, cambio de maniobra, desvío y recálculo automático, llegada (<250m) y alertas de proximidad (<1km)
+  // Navegación GPS real: avance automático, cambio de maniobra, desvío y recálculo automático, llegada precisa (<=45m) y alertas de proximidad (<1km)
   useEffect(() => {
-    if (view !== 'navigate' || gpsSource !== 'gps' || !route.polyline.length) return;
-
-    // 0) Detección de llegada al destino (< 250 m)
-    const distToDestination = haversineMeters(gpsCoords, route.destination.coords);
-    if (distToDestination <= 250 && !arrivalAnnouncedRef.current) {
-      arrivalAnnouncedRef.current = true;
-      setHasArrivedDestination(true);
-      if (voiceEnabled) {
-        speakSpanish(
-          'Has llegado a tu destino. Confirma el cierre del viaje para guardarlo en tu bitácora.',
-          true
-        );
-      }
-    }
+    if (view !== 'navigate' || gpsSource !== 'gps' || !route || !route.polyline.length) return;
 
     const { index: closestIdx, distanceMeters } = findClosestPolylinePoint(
       gpsCoords,
       route.polyline
     );
+
+    // 0) Detección precisa de llegada al destino (radio estricto 25–45 m + distancia restante sobre ruta <= 60 m + 2 lecturas confirmadas)
+    const polylineEnd = route.polyline[route.polyline.length - 1];
+    const distToDestPin = haversineMeters(gpsCoords, route.destination.coords);
+    const distToRouteEnd = polylineEnd
+      ? haversineMeters(gpsCoords, { lat: polylineEnd[0], lng: polylineEnd[1] })
+      : distToDestPin;
+    const directDistToDest = Math.min(distToDestPin, distToRouteEnd);
+    const remainingRoadMeters = computeRemainingKmFromIndex(route.polyline, closestIdx) * 1000;
+    const arrivalRadiusM = Math.min(45, Math.max(25, (gpsAccuracyMeters ?? 15) * 1.15));
+    const hasReliableAccuracy = gpsAccuracyMeters === null || gpsAccuracyMeters <= 60;
+    const isSlowOrAtPin = !hasRealSpeed || speedKmh <= 25 || directDistToDest <= 20;
+
+    if (
+      hasReliableAccuracy &&
+      directDistToDest <= arrivalRadiusM &&
+      remainingRoadMeters <= 60 &&
+      isSlowOrAtPin
+    ) {
+      arrivalStreakRef.current += 1;
+      if (arrivalStreakRef.current >= 2 && !arrivalAnnouncedRef.current) {
+        arrivalAnnouncedRef.current = true;
+        setHasArrivedDestination(true);
+        if (voiceEnabled) {
+          speakSpanish('Has llegado a tu destino.', true);
+        }
+      }
+    } else {
+      arrivalStreakRef.current = 0;
+      if (directDistToDest > Math.max(85, arrivalRadiusM * 2) && arrivalAnnouncedRef.current) {
+        arrivalAnnouncedRef.current = false;
+        setHasArrivedDestination(false);
+      }
+    }
 
     // 1) Detección exacta de desvío sobre segmento + recálculo automático (estilo Google Maps)
     const offRouteThresholdM = Math.max(75, Math.min(140, (gpsAccuracyMeters ?? 25) * 1.6));
@@ -684,6 +706,8 @@ export default function App() {
     gpsSource,
     gpsCoords,
     gpsAccuracyMeters,
+    hasRealSpeed,
+    speedKmh,
     route,
     incidents,
     voiceEnabled,
@@ -719,6 +743,9 @@ export default function App() {
     isPasswordRecoveryRef.current = false;
     setCurrentUser(null);
     setActiveTrip(null);
+    setSelectedDestination(null);
+    setRoutes([]);
+    setSelectedRouteIndex(0);
     setTrucks(predefinedTrucks);
     setSelectedTruck(predefinedTrucks[1]);
     setTripHistory([]);
@@ -810,7 +837,7 @@ export default function App() {
 
   const handleConfirmUnit = () => {
     void upsertTruckProfile(selectedTruck, true, activeUser);
-    pendingVoiceAnnounceRef.current = true;
+    pendingVoiceAnnounceRef.current = Boolean(selectedDestination);
     setView('map');
   };
 
@@ -821,9 +848,13 @@ export default function App() {
     }
   };
 
-  const handleSelectDestination = (dest: DestinationOption) => {
-    pendingVoiceAnnounceRef.current = true;
+  const handleSelectDestination = (dest: DestinationOption | null) => {
+    pendingVoiceAnnounceRef.current = Boolean(dest);
     setSelectedDestination(dest);
+    if (!dest) {
+      setRoutes([]);
+      setSelectedRouteIndex(0);
+    }
   };
 
   const handleToggleAvoidTolls = () => {
@@ -873,6 +904,7 @@ export default function App() {
   };
 
   const handleAuthorizeCurrentRoute = async (driverName: string) => {
+    if (!selectedDestination || !route) return;
     const newAuthRoute: AuthorizedRoute = {
       id: `auth-${Date.now()}`,
       code: `RT-${Math.floor(100 + Math.random() * 899)}`,
@@ -914,7 +946,7 @@ export default function App() {
 
   // Iniciar navegación + abrir registro automático de viaje en `trip_history`
   const handleStartNavigation = async (checklist?: PreTripChecklist) => {
-    if (!route.safe) return;
+    if (!selectedDestination || !route || !route.safe) return;
 
     announcedManeuverIdsRef.current.clear();
     announcedProximityIdsRef.current.clear();
@@ -922,13 +954,14 @@ export default function App() {
     offRouteStreakRef.current = 0;
     lastAutoRecalcAtRef.current = 0;
     arrivalAnnouncedRef.current = false;
+    arrivalStreakRef.current = 0;
     setIsOffRoute(false);
     setHasArrivedDestination(false);
     setProximityAlert(null);
     setManeuverStepIndex(0);
     setTruckProgressIndex(0);
     if (!hasRealSpeed) {
-      setSpeedKmh(selectedTruck.weight > 45 ? 74 : 82);
+      setSpeedKmh(selectedTruck.weight > 50 ? 74 : 82);
     }
 
     const checklistDone = Boolean(
@@ -990,51 +1023,54 @@ export default function App() {
   };
 
   // Cálculo real de km y minutos restantes según polilínea recorrida
+  const activePolyline = route?.polyline || [];
+  const activeManeuvers = route?.maneuvers || [];
+
   const totalPolylineKm = useMemo(
-    () => computeRemainingKmFromIndex(route.polyline, 0),
-    [route.polyline]
+    () => computeRemainingKmFromIndex(activePolyline, 0),
+    [activePolyline]
   );
 
   const rawRemainingKm = useMemo(
-    () => computeRemainingKmFromIndex(route.polyline, truckProgressIndex),
-    [route.polyline, truckProgressIndex]
+    () => computeRemainingKmFromIndex(activePolyline, truckProgressIndex),
+    [activePolyline, truckProgressIndex]
   );
 
   const remainingFraction =
     totalPolylineKm > 0.1
       ? Math.min(1, Math.max(0, rawRemainingKm / totalPolylineKm))
-      : route.polyline.length > 1
-        ? 1 - truckProgressIndex / (route.polyline.length - 1)
+      : activePolyline.length > 1
+        ? 1 - truckProgressIndex / (activePolyline.length - 1)
         : 1;
 
   const remainingKm = Math.max(
     0,
     totalPolylineKm > 0.5
       ? Math.round(rawRemainingKm)
-      : Math.round(route.distanceKm * remainingFraction)
+      : Math.round((route?.distanceKm ?? 0) * remainingFraction)
   );
 
   const remainingMinutes = Math.max(
     1,
-    Math.round(route.durationMinutes * remainingFraction)
+    Math.round((route?.durationMinutes ?? 1) * remainingFraction)
   );
 
   // Distancia dinámica en metros hasta la siguiente maniobra activa
   const distanceToNextManeuverMeters = useMemo(() => {
-    if (!route.polyline.length || !route.maneuvers.length) return null;
-    const safeStepIdx = Math.min(maneuverStepIndex, route.maneuvers.length - 1);
-    const currentStep = route.maneuvers[safeStepIdx];
+    if (!activePolyline.length || !activeManeuvers.length) return null;
+    const safeStepIdx = Math.min(maneuverStepIndex, activeManeuvers.length - 1);
+    const currentStep = activeManeuvers[safeStepIdx];
     const targetIdx =
       typeof currentStep?.polylineOffset === 'number'
-        ? Math.min(currentStep.polylineOffset, route.polyline.length - 1)
+        ? Math.min(currentStep.polylineOffset, activePolyline.length - 1)
         : Math.min(
-            route.polyline.length - 1,
+            activePolyline.length - 1,
             Math.round(
-              (safeStepIdx / Math.max(1, route.maneuvers.length - 1)) * (route.polyline.length - 1)
+              (safeStepIdx / Math.max(1, activeManeuvers.length - 1)) * (activePolyline.length - 1)
             )
           );
 
-    const targetPt = route.polyline[targetIdx];
+    const targetPt = activePolyline[targetIdx];
     if (!targetPt) return null;
 
     if (targetIdx <= truckProgressIndex) {
@@ -1045,32 +1081,33 @@ export default function App() {
     }
 
     let meters = 0;
-    const startIdx = Math.max(0, Math.min(truckProgressIndex, route.polyline.length - 1));
+    const startIdx = Math.max(0, Math.min(truckProgressIndex, activePolyline.length - 1));
     if (gpsSource === 'gps') {
-      const startPt = route.polyline[startIdx];
+      const startPt = activePolyline[startIdx];
       if (startPt) {
         meters += haversineMeters(gpsCoords, { lat: startPt[0], lng: startPt[1] });
       }
     }
     for (let i = startIdx; i < targetIdx; i++) {
-      const a = route.polyline[i];
-      const b = route.polyline[i + 1];
+      const a = activePolyline[i];
+      const b = activePolyline[i + 1];
       if (a && b) {
         meters += haversineMeters({ lat: a[0], lng: a[1] }, { lat: b[0], lng: b[1] });
       }
     }
     return Math.round(meters);
-  }, [route.polyline, route.maneuvers, maneuverStepIndex, truckProgressIndex, gpsSource, gpsCoords]);
+  }, [activePolyline, activeManeuvers, maneuverStepIndex, truckProgressIndex, gpsSource, gpsCoords]);
 
   // Cerrar viaje y guardar gastos, duración real y notas en `trip_history`
   const handleFinishTrip = async (payload: FinishTripPayload) => {
     const nowIso = new Date().toISOString();
     const startedMs = activeTrip ? new Date(activeTrip.startedAt).getTime() : Date.now();
     const elapsedMinutes = Math.max(1, Math.round((Date.now() - startedMs) / 60000));
+    const plannedKm = route?.distanceKm ?? activeTrip?.plannedDistanceKm ?? 0;
     const coveredKm =
       payload.status === 'completado'
-        ? route.distanceKm
-        : Math.max(1, Math.round(route.distanceKm - remainingKm));
+        ? plannedKm
+        : Math.max(1, Math.round(plannedKm - remainingKm));
 
     if (activeTrip) {
       const completedTrip: TripRecord = {
@@ -1094,6 +1131,9 @@ export default function App() {
 
     setActiveTrip(null);
     saveActiveTripSession(null);
+    setSelectedDestination(null);
+    setRoutes([]);
+    setSelectedRouteIndex(0);
     setHasArrivedDestination(false);
     setPreviousView('map');
     setView('history');
@@ -1140,6 +1180,7 @@ export default function App() {
     offRouteStreakRef.current = 0;
     lastAutoRecalcAtRef.current = 0;
     arrivalAnnouncedRef.current = false;
+    arrivalStreakRef.current = 0;
     setIsOffRoute(false);
     setHasArrivedDestination(false);
     setManeuverStepIndex(0);
@@ -1254,15 +1295,16 @@ export default function App() {
 
   // Rumbo activo para mantener el camino siempre vertical (Rumbo Arriba): GPS real en movimiento o rumbo de la polilínea
   const activeHeadingDeg = useMemo(() => {
-    const polylineBearing = computePolylineBearing(route.polyline, truckProgressIndex, 80);
+    const polylineBearing = computePolylineBearing(activePolyline, truckProgressIndex, 80);
     if (gpsSource === 'gps' && gpsHeadingDeg !== null && (speedKmh >= 5 || isOffRoute)) {
       return gpsHeadingDeg;
     }
     if (polylineBearing !== null) return polylineBearing;
     return gpsHeadingDeg ?? 0;
-  }, [route.polyline, truckProgressIndex, gpsSource, gpsHeadingDeg, speedKmh, isOffRoute]);
+  }, [activePolyline, truckProgressIndex, gpsSource, gpsHeadingDeg, speedKmh, isOffRoute]);
 
   const handleAdvanceStep = useCallback(() => {
+    if (!route) return;
     if (route.maneuvers.length > 1) {
       setManeuverStepIndex((prevStep) => {
         const nextStep = (prevStep + 1) % route.maneuvers.length;
@@ -1294,7 +1336,7 @@ export default function App() {
       if (next >= route.polyline.length) return 0;
       return next;
     });
-  }, [route.maneuvers, route.polyline.length, voiceEnabled]);
+  }, [route, voiceEnabled]);
 
   useEffect(() => {
     if (view !== 'navigate' || hasRealSpeed) return;
@@ -1310,7 +1352,7 @@ export default function App() {
     const currentPoint =
       gpsSource === 'gps'
         ? ([gpsCoords.lat, gpsCoords.lng] as [number, number])
-        : route.polyline[Math.min(truckProgressIndex, route.polyline.length - 1)] || [
+        : activePolyline[Math.min(truckProgressIndex, Math.max(0, activePolyline.length - 1))] || [
             activeOriginCoords.lat,
             activeOriginCoords.lng,
           ];
@@ -1443,14 +1485,16 @@ export default function App() {
           onResolveIncident={handleResolveIncident}
           onOpenHistory={() => handleOpenHistory('map')}
           onToggleVoice={() => setVoiceEnabled((v) => !v)}
-          onReplayVoice={() => announceRoute(route.safe, route.alertMessage)}
+          onReplayVoice={() => {
+            if (route) announceRoute(route.safe, route.alertMessage);
+          }}
           onBackToUnit={() => setView('select')}
           onStartNavigation={handleStartNavigation}
           onRecenterGps={requestGeolocation}
         />
       )}
 
-      {view === 'navigate' && (
+      {view === 'navigate' && route && (
         <NavigationOverlay
           origin={activeOriginCoords}
           liveGpsCoords={gpsCoords}

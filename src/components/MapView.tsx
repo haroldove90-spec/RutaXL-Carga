@@ -62,8 +62,8 @@ interface MapViewProps {
   selectedOrigin: OriginOption;
   gpsSource: 'gps' | 'simulated';
   gpsNotice: string | null;
-  selectedDestination: DestinationOption;
-  route: RouteResult;
+  selectedDestination: DestinationOption | null;
+  route: RouteResult | null;
   routes: RouteResult[];
   selectedRouteIndex: number;
   avoidTolls: boolean;
@@ -76,7 +76,7 @@ interface MapViewProps {
   onToggleAvoidTolls: () => void;
   onSelectRouteIndex: (index: number) => void;
   onSelectOrigin: (orig: OriginOption) => void;
-  onSelectDestination: (dest: DestinationOption) => void;
+  onSelectDestination: (dest: DestinationOption | null) => void;
   onLaunchAuthorizedRoute: (authRoute: AuthorizedRoute) => void;
   onAuthorizeCurrentRoute: (driverName: string) => void;
   onToggleAuthorizedRouteStatus: (routeId: string, nextStatus: AuthorizedRoute['status']) => void;
@@ -300,11 +300,16 @@ export const MapView: React.FC<MapViewProps> = ({
                 <ArrowLeft className="w-5 h-5" />
               </button>
 
-              {/* Resumen táctil de Origen → Destino: tocar para editar ruta, motor HERE/Demo o casetas */}
+              {/* Resumen táctil de Origen → Destino: tocar para asignar o editar ruta */}
               <button
                 type="button"
-                onClick={() => setIsSearchExpanded(true)}
-                aria-label="Editar origen, destino y opciones de ruta"
+                onClick={() => {
+                  setIsSearchExpanded(true);
+                  if (!selectedDestination) {
+                    setActiveField('destination');
+                  }
+                }}
+                aria-label="Asignar o editar origen, destino y opciones de ruta"
                 className="flex-1 min-w-0 h-10 px-2.5 rounded-xl bg-[#0E1820] hover:bg-[#13212C] border border-[#243949] text-left flex items-center justify-between gap-2 transition-colors cursor-pointer"
               >
                 <div className="min-w-0 flex-1">
@@ -321,9 +326,11 @@ export const MapView: React.FC<MapViewProps> = ({
                       {routingMode === 'here' ? 'HERE' : 'DEMO'}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-white leading-tight mt-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold leading-tight mt-0.5">
                     <Search className="w-3 h-3 text-[#7ED21B] shrink-0" />
-                    <span className="truncate">{selectedDestination.name}</span>
+                    <span className={`truncate ${selectedDestination ? 'text-white' : 'text-[#7ED21B]'}`}>
+                      {selectedDestination ? selectedDestination.name : 'Asignar destino del viaje...'}
+                    </span>
                   </div>
                 </div>
                 <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -469,7 +476,11 @@ export const MapView: React.FC<MapViewProps> = ({
                   <Search className="w-4 h-4 text-[#7ED21B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    value={activeField === 'destination' ? destinationQuery : selectedDestination.name}
+                    value={
+                      activeField === 'destination'
+                        ? destinationQuery
+                        : selectedDestination?.name || ''
+                    }
                     onFocus={() => {
                       setActiveField('destination');
                       setDestinationQuery('');
@@ -482,14 +493,19 @@ export const MapView: React.FC<MapViewProps> = ({
                     aria-label="Buscar destino"
                     className="w-full h-10 pl-9 pr-8 rounded-xl bg-[#0E1820] border border-[#243949] text-sm font-medium text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B] truncate"
                   />
-                  {activeField === 'destination' && (
+                  {(activeField === 'destination' || selectedDestination) && (
                     <button
                       type="button"
                       onClick={() => {
                         setDestinationQuery('');
-                        setActiveField(null);
+                        if (activeField === 'destination') {
+                          setActiveField(null);
+                        } else {
+                          onSelectDestination(null);
+                          setActiveField('destination');
+                        }
                       }}
-                      aria-label="Limpiar búsqueda de destino"
+                      aria-label="Limpiar destino"
                       className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-4 h-4" />
@@ -658,7 +674,7 @@ export const MapView: React.FC<MapViewProps> = ({
                         </li>
                       ))
                     : filteredDestinations.map((dest) => {
-                        const isActive = dest.id === selectedDestination.id;
+                        const isActive = selectedDestination ? dest.id === selectedDestination.id : false;
                         return (
                           <li key={dest.id}>
                             <button
@@ -708,7 +724,7 @@ export const MapView: React.FC<MapViewProps> = ({
           )}
 
           {/* Aviso de error de API HERE si falló la solicitud */}
-          {route.apiError && !activeField && (
+          {route?.apiError && !activeField && (
             <div className="bg-[#23180C]/95 backdrop-blur-md border border-[#E97F35] rounded-xl px-3 py-2 text-xs text-[#FDBE20] flex items-center justify-between gap-2 shadow-xl">
               <span className="leading-snug">{route.apiError}</span>
               <button
@@ -722,7 +738,7 @@ export const MapView: React.FC<MapViewProps> = ({
           )}
 
           {/* Alerta crítica si la ruta no es segura (NOM-012 Full o restricción crítica HERE) */}
-          {!route.safe && route.alertMessage && !activeField && (
+          {route && !route.safe && route.alertMessage && !activeField && (
             <div
               role="alert"
               className="bg-[#281314]/95 backdrop-blur-md border-2 border-[#E97F35] rounded-2xl p-3.5 shadow-2xl"
@@ -777,156 +793,208 @@ export const MapView: React.FC<MapViewProps> = ({
         />
       </div>
 
-      {/* Panel inferior compacto: botón "Iniciar Navegación" SIEMPRE visible en móvil + detalles desplegables */}
+      {/* Panel inferior compacto: pide asignar destino si aún no hay viaje, o muestra resumen + "Iniciar Navegación" */}
       <section
         aria-label="Resumen de ruta segura"
         className="shrink-0 relative lg:absolute lg:bottom-4 lg:left-4 lg:w-[430px] z-[480] bg-[#14222D]/98 backdrop-blur-md border-t lg:border border-[#243949] lg:rounded-2xl px-3.5 pt-2.5 pb-3.5 sm:px-4 sm:py-3.5 shadow-2xl"
       >
-        {/* Selector compacto de rutas alternas */}
-        {routes.length > 1 && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 mb-2">
-            {routes.map((opt, idx) => {
-              const isSelected = idx === selectedRouteIndex;
-              return (
-                <button
-                  key={opt.id || idx}
-                  type="button"
-                  onClick={() => onSelectRouteIndex(idx)}
-                  className={`rounded-xl px-2.5 py-1.5 text-left border transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#7ED21B]/15 border-[#7ED21B] text-white'
-                      : 'bg-[#0E1820] border-[#243949] text-slate-300 hover:border-[#324E63]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10px] font-semibold truncate text-slate-300">
-                      {opt.routeLabel || `Ruta ${idx + 1}`}
-                    </span>
-                    <span className="text-[10px] font-mono tabular-nums text-[#FDBE20] shrink-0">
-                      {opt.tollsCount > 0 ? `$${opt.estimatedTollsMXN}` : 'Libre'}
-                    </span>
-                  </div>
-                  <p className="text-xs font-mono tabular-nums font-bold text-white truncate">
-                    {formatDuration(opt.durationMinutes)} · {opt.distanceKm} km
+        {!selectedDestination || !route ? (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-[#7ED21B]/15 text-[#7ED21B] border border-[#7ED21B]/45 flex items-center justify-center shrink-0">
+                  {isCalculatingRoute ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <MapPin className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-white leading-tight truncate">
+                    {isCalculatingRoute ? 'Calculando ruta segura...' : 'Asigna tu viaje para iniciar'}
                   </p>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Resumen principal en una sola fila compacta */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                route.safe
-                  ? 'bg-[#7ED21B]/20 text-[#7ED21B] border border-[#7ED21B]/50'
-                  : 'bg-[#E97F35]/20 text-[#E97F35] border border-[#E97F35]/60'
-              }`}
-            >
-              {isCalculatingRoute ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Truck className="w-4 h-4" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-white font-mono tabular-nums">
-                {isCalculatingRoute ? (
-                  <span className="font-sans text-xs text-[#FDBE20]">Calculando ruta segura...</span>
-                ) : (
-                  <>
-                    <span>{route.distanceKm} km</span>
-                    <span className="text-slate-500">·</span>
-                    <span>{formatDuration(route.durationMinutes)}</span>
-                    <span className="text-slate-500">·</span>
-                    <span className="text-[#FDBE20] truncate">
-                      {route.tollsCount > 0 ? `$${route.estimatedTollsMXN}` : 'Sin casetas'}
-                    </span>
-                  </>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate font-mono tabular-nums">
-                {route.safe ? 'Segura' : 'Restringida'} · {truck.shortName} ({truck.height.toFixed(2)}m · {truck.weight}t)
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowRouteDetails((v) => !v)}
-            className="text-xs font-bold text-[#FDBE20] hover:text-[#FFE07D] flex items-center gap-1 whitespace-nowrap cursor-pointer min-h-[34px] px-2 rounded-lg bg-[#0E1820] border border-[#243949] shrink-0"
-          >
-            <span>Detalles ({route.maneuvers.length})</span>
-            {showRouteDetails ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronUp className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        {/* Bloque desplegable de desglose, alertas de puentes/gálibos y maniobras paso a paso */}
-        {showRouteDetails && (
-          <div className="mt-2.5 space-y-2">
-            <div className="rounded-xl bg-[#0E1820] border border-[#243949] px-3 py-2 text-xs text-slate-200 font-mono tabular-nums space-y-1">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 font-sans">Proveedor / Ejes:</span>
-                <span className="font-semibold text-white">
-                  {route.provider === 'here-v8' ? 'HERE Truck v8' : 'Demo MX'} · {truck.axles} ejes
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 font-sans">Casetas estimadas:</span>
-                <span className="font-semibold text-[#FDBE20]">
-                  {route.tollsCount > 0
-                    ? `${route.tollsCount} ($${route.estimatedTollsMXN} MXN)`
-                    : 'Sin casetas detectadas'}
-                </span>
-              </div>
-            </div>
-
-            {route.avoidedRestrictions.length > 0 && (
-              <div className="rounded-xl bg-[#23180C]/80 border border-[#E97F35]/40 px-3 py-2 space-y-1">
-                {route.avoidedRestrictions.slice(0, 2).map((alert) => (
-                  <div key={alert.id} className="flex items-center gap-2 text-xs text-[#FDBE20]">
-                    <AlertTriangle className="w-3.5 h-3.5 text-[#E97F35] shrink-0" />
-                    <span className="truncate">{alert.title}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="max-h-32 overflow-y-auto rounded-xl bg-[#0E1820] border border-[#243949] divide-y divide-[#243949]">
-              {route.maneuvers.map((step, idx) => (
-                <div key={step.id} className="px-3 py-1.5 text-xs">
-                  <p className="font-semibold text-slate-100 leading-snug">
-                    {idx + 1}. {step.instruction}
-                  </p>
-                  <p className="text-slate-400 mt-0.5 font-mono tabular-nums text-[11px]">
-                    {step.subInstruction}
+                  <p className="text-[11px] text-slate-400 truncate font-mono tabular-nums mt-0.5">
+                    {truck.shortName} · {truck.height.toFixed(2)}m · {truck.weight}t · {truck.axles} ejes
                   </p>
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
+              </div>
 
-        {/* Botón principal SIEMPRE visible sin scroll en cualquier pantalla móvil */}
-        <button
-          type="button"
-          disabled={!route.safe || isCalculatingRoute}
-          onClick={() => setShowChecklistModal(true)}
-          className={`mt-2.5 w-full min-h-[48px] sm:min-h-[52px] rounded-xl font-bold text-base flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDBE20] ${
-            route.safe && !isCalculatingRoute
-              ? 'bg-[#7ED21B] hover:bg-[#6EC012] active:scale-[0.985] text-[#0E1820] shadow-lg shadow-black/45 cursor-pointer'
-              : 'bg-[#1A2C3A] text-slate-500 border border-[#243949] cursor-not-allowed'
-          }`}
-        >
-          <Navigation className="w-5 h-5" />
-          <span>{route.safe ? 'Iniciar Navegación' : 'Ruta bloqueada para unidad'}</span>
-        </button>
+              {authorizedRoutes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab('routes');
+                    setShowFleetDrawer(true);
+                  }}
+                  className="text-xs font-bold text-[#FDBE20] hover:text-[#FFE07D] flex items-center gap-1 whitespace-nowrap cursor-pointer min-h-[34px] px-2.5 rounded-lg bg-[#0E1820] border border-[#243949] shrink-0"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>Flotilla ({authorizedRoutes.length})</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsSearchExpanded(true);
+                setActiveField('destination');
+              }}
+              className="w-full min-h-[48px] sm:min-h-[52px] rounded-xl bg-[#7ED21B] hover:bg-[#6EC012] active:scale-[0.985] text-[#0E1820] font-bold text-base flex items-center justify-center gap-2 shadow-lg shadow-black/45 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDBE20]"
+            >
+              <Search className="w-5 h-5" />
+              <span>Asignar Destino</span>
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Selector compacto de rutas alternas */}
+            {routes.length > 1 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 mb-2">
+                {routes.map((opt, idx) => {
+                  const isSelected = idx === selectedRouteIndex;
+                  return (
+                    <button
+                      key={opt.id || idx}
+                      type="button"
+                      onClick={() => onSelectRouteIndex(idx)}
+                      className={`rounded-xl px-2.5 py-1.5 text-left border transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#7ED21B]/15 border-[#7ED21B] text-white'
+                          : 'bg-[#0E1820] border-[#243949] text-slate-300 hover:border-[#324E63]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-semibold truncate text-slate-300">
+                          {opt.routeLabel || `Ruta ${idx + 1}`}
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-[#FDBE20] shrink-0">
+                          {opt.tollsCount > 0 ? `$${opt.estimatedTollsMXN}` : 'Libre'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono tabular-nums font-bold text-white truncate">
+                        {formatDuration(opt.durationMinutes)} · {opt.distanceKm} km
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Resumen principal en una sola fila compacta */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                    route.safe
+                      ? 'bg-[#7ED21B]/20 text-[#7ED21B] border border-[#7ED21B]/50'
+                      : 'bg-[#E97F35]/20 text-[#E97F35] border border-[#E97F35]/60'
+                  }`}
+                >
+                  {isCalculatingRoute ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Truck className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-sm font-bold text-white font-mono tabular-nums">
+                    {isCalculatingRoute ? (
+                      <span className="font-sans text-xs text-[#FDBE20]">Calculando ruta segura...</span>
+                    ) : (
+                      <>
+                        <span>{route.distanceKm} km</span>
+                        <span className="text-slate-500">·</span>
+                        <span>{formatDuration(route.durationMinutes)}</span>
+                        <span className="text-slate-500">·</span>
+                        <span className="text-[#FDBE20] truncate">
+                          {route.tollsCount > 0 ? `$${route.estimatedTollsMXN}` : 'Sin casetas'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate font-mono tabular-nums">
+                    {route.safe ? 'Segura' : 'Restringida'} · {truck.shortName} ({truck.height.toFixed(2)}m · {truck.weight}t)
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowRouteDetails((v) => !v)}
+                className="text-xs font-bold text-[#FDBE20] hover:text-[#FFE07D] flex items-center gap-1 whitespace-nowrap cursor-pointer min-h-[34px] px-2 rounded-lg bg-[#0E1820] border border-[#243949] shrink-0"
+              >
+                <span>Detalles ({route.maneuvers.length})</span>
+                {showRouteDetails ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {/* Bloque desplegable de desglose, alertas de puentes/gálibos y maniobras paso a paso */}
+            {showRouteDetails && (
+              <div className="mt-2.5 space-y-2">
+                <div className="rounded-xl bg-[#0E1820] border border-[#243949] px-3 py-2 text-xs text-slate-200 font-mono tabular-nums space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Proveedor / Ejes:</span>
+                    <span className="font-semibold text-white">
+                      {route.provider === 'here-v8' ? 'HERE Truck v8' : 'Demo MX'} · {truck.axles} ejes
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Casetas estimadas:</span>
+                    <span className="font-semibold text-[#FDBE20]">
+                      {route.tollsCount > 0
+                        ? `${route.tollsCount} ($${route.estimatedTollsMXN} MXN)`
+                        : 'Sin casetas detectadas'}
+                    </span>
+                  </div>
+                </div>
+
+                {route.avoidedRestrictions.length > 0 && (
+                  <div className="rounded-xl bg-[#23180C]/80 border border-[#E97F35]/40 px-3 py-2 space-y-1">
+                    {route.avoidedRestrictions.slice(0, 2).map((alert) => (
+                      <div key={alert.id} className="flex items-center gap-2 text-xs text-[#FDBE20]">
+                        <AlertTriangle className="w-3.5 h-3.5 text-[#E97F35] shrink-0" />
+                        <span className="truncate">{alert.title}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="max-h-32 overflow-y-auto rounded-xl bg-[#0E1820] border border-[#243949] divide-y divide-[#243949]">
+                  {route.maneuvers.map((step, idx) => (
+                    <div key={step.id} className="px-3 py-1.5 text-xs">
+                      <p className="font-semibold text-slate-100 leading-snug">
+                        {idx + 1}. {step.instruction}
+                      </p>
+                      <p className="text-slate-400 mt-0.5 font-mono tabular-nums text-[11px]">
+                        {step.subInstruction}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Botón principal SIEMPRE visible sin scroll en cualquier pantalla móvil */}
+            <button
+              type="button"
+              disabled={!route.safe || isCalculatingRoute}
+              onClick={() => setShowChecklistModal(true)}
+              className={`mt-2.5 w-full min-h-[48px] sm:min-h-[52px] rounded-xl font-bold text-base flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDBE20] ${
+                route.safe && !isCalculatingRoute
+                  ? 'bg-[#7ED21B] hover:bg-[#6EC012] active:scale-[0.985] text-[#0E1820] shadow-lg shadow-black/45 cursor-pointer'
+                  : 'bg-[#1A2C3A] text-slate-500 border border-[#243949] cursor-not-allowed'
+              }`}
+            >
+              <Navigation className="w-5 h-5" />
+              <span>{route.safe ? 'Iniciar Navegación' : 'Ruta bloqueada para unidad'}</span>
+            </button>
+          </>
+        )}
       </section>
 
       {/* Modal opcional de Checklist Pre-Viaje (10 segundos) antes de iniciar navegación */}
@@ -1065,7 +1133,7 @@ export const MapView: React.FC<MapViewProps> = ({
                   Crea una REST API Key en <span className="text-white font-semibold">platform.here.com</span> (plan Freemium).
                 </li>
                 <li>
-                  Define <span className="font-mono text-[#7ED21B]">VITE_HERE_API_KEY="tu_api_key"</span> en tu archivo <span className="font-mono text-white">.env</span> local o en las variables de entorno de Vercel / AI Studio Secrets.
+                  Define <span className="font-mono text-[#7ED21B]">VITE_HERE_API_KEY="tu_api_key"</span> en tu archivo <span className="font-mono text-white">.env</span> local o en las variables de entorno del servidor (Vercel).
                 </li>
                 <li>
                   Reinicia el servidor de desarrollo y selecciona <span className="text-[#FDBE20] font-semibold">HERE v8</span> arriba del mapa.
@@ -1166,54 +1234,60 @@ export const MapView: React.FC<MapViewProps> = ({
             <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
               {drawerTab === 'routes' ? (
                 <>
-                  <form
-                    onSubmit={handleSaveAuthRoute}
-                    className="p-3.5 rounded-xl bg-[#0E1820] border border-[#243949] space-y-2.5"
-                  >
-                    <p className="text-xs font-semibold text-slate-200">
-                      {user.role === 'admin_flotilla'
-                        ? `Asignar ruta actual (${compactOriginLabel.split(' (')[0]} → ${selectedDestination.name.split(' (')[0]})`
-                        : `Guardar ruta favorita (${compactOriginLabel.split(' (')[0]} → ${selectedDestination.name.split(' (')[0]})`}
-                    </p>
+                  {selectedDestination && route ? (
+                    <form
+                      onSubmit={handleSaveAuthRoute}
+                      className="p-3.5 rounded-xl bg-[#0E1820] border border-[#243949] space-y-2.5"
+                    >
+                      <p className="text-xs font-semibold text-slate-200">
+                        {user.role === 'admin_flotilla'
+                          ? `Asignar ruta actual (${compactOriginLabel.split(' (')[0]} → ${selectedDestination.name.split(' (')[0]})`
+                          : `Guardar ruta favorita (${compactOriginLabel.split(' (')[0]} → ${selectedDestination.name.split(' (')[0]})`}
+                      </p>
 
-                    {user.role === 'admin_flotilla' && companyDrivers.length > 0 && (
-                      <select
-                        aria-label="Seleccionar operador de la empresa"
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value) setDriverInput(e.target.value);
-                        }}
-                        className="w-full h-10 px-3 rounded-lg bg-[#14222D] border border-[#243949] text-xs font-semibold text-slate-200 focus:outline-none focus:border-[#FDBE20]"
-                      >
-                        <option value="">Elegir operador registrado de {user.companyName}...</option>
-                        {companyDrivers.map((drv) => {
-                          const label = `${drv.fullName}${drv.economicNumber ? ` (${drv.economicNumber})` : ''}`;
-                          return (
-                            <option key={drv.id} value={label}>
-                              {label}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    )}
+                      {user.role === 'admin_flotilla' && companyDrivers.length > 0 && (
+                        <select
+                          aria-label="Seleccionar operador de la empresa"
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) setDriverInput(e.target.value);
+                          }}
+                          className="w-full h-10 px-3 rounded-lg bg-[#14222D] border border-[#243949] text-xs font-semibold text-slate-200 focus:outline-none focus:border-[#FDBE20]"
+                        >
+                          <option value="">Elegir operador registrado de {user.companyName}...</option>
+                          {companyDrivers.map((drv) => {
+                            const label = `${drv.fullName}${drv.economicNumber ? ` (${drv.economicNumber})` : ''}`;
+                            return (
+                              <option key={drv.id} value={label}>
+                                {label}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
 
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={driverInput}
-                        onChange={(e) => setDriverInput(e.target.value)}
-                        placeholder="Nombre del operador (ej. Luis Pérez Eco-08)"
-                        className="flex-1 min-w-0 h-11 px-3 rounded-lg bg-[#14222D] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
-                      />
-                      <button
-                        type="submit"
-                        className="min-h-[44px] px-3.5 rounded-lg bg-[#7ED21B] hover:bg-[#6EC012] text-[#0E1820] text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>{user.role === 'admin_flotilla' ? 'Asignar' : 'Guardar'}</span>
-                      </button>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={driverInput}
+                          onChange={(e) => setDriverInput(e.target.value)}
+                          placeholder="Nombre del operador (ej. Luis Pérez Eco-08)"
+                          className="flex-1 min-w-0 h-11 px-3 rounded-lg bg-[#14222D] border border-[#243949] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#7ED21B]"
+                        />
+                        <button
+                          type="submit"
+                          className="min-h-[44px] px-3.5 rounded-lg bg-[#7ED21B] hover:bg-[#6EC012] text-[#0E1820] text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>{user.role === 'admin_flotilla' ? 'Asignar' : 'Guardar'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-[#0E1820] border border-[#243949] text-xs text-slate-300 leading-relaxed">
+                      Asigna primero un destino en el mapa para guardar o despachar una nueva ruta, o activa una ruta autorizada de la lista.
                     </div>
-                  </form>
+                  )}
 
                   <div className="space-y-2.5">
                     {sortedAuthorizedRoutes.map((ar) => {

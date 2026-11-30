@@ -456,6 +456,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         iconAnchor: [10, 10],
       });
       L.marker([center.lat, center.lng], { icon: gpsIcon }).addTo(group);
+      if (isFollowingRef.current) {
+        map.panTo([center.lat, center.lng], { animate: true, duration: 0.4 });
+      }
     }
   }, [route, isNavigating, truckProgressIndex, liveGpsCoords, gpsSource, center, headingDeg, isHeadingUp, isFollowing]);
 

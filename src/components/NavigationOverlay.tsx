@@ -217,18 +217,16 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
   const [dieselInput, setDieselInput] = useState<string>('0');
   const [otherExpensesInput, setOtherExpensesInput] = useState<string>('0');
   const [tripNotes, setTripNotes] = useState<string>('');
-  const autoOpenedArrivalRef = useRef<boolean>(false);
+  const [arrivalBannerDismissed, setArrivalBannerDismissed] = useState(false);
 
   useEffect(() => {
     setActualTollsInput(String(route.estimatedTollsMXN || 0));
   }, [route.estimatedTollsMXN]);
 
-  // Abrir modal de cierre automáticamente al llegar al destino (<250m)
+  // Restablecer aviso de llegada si el vehículo se aleja o inicia otro destino
   useEffect(() => {
-    if (hasArrivedDestination && !autoOpenedArrivalRef.current) {
-      autoOpenedArrivalRef.current = true;
-      setFinishStatus('completado');
-      setIsFinishModalOpen(true);
+    if (!hasArrivedDestination) {
+      setArrivalBannerDismissed(false);
     }
   }, [hasArrivedDestination]);
 
@@ -435,6 +433,41 @@ export const NavigationOverlay: React.FC<NavigationOverlayProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Aviso compacto y no bloqueante al llegar exactamente al destino */}
+        {hasArrivedDestination && !arrivalBannerDismissed && (
+          <div
+            role="status"
+            className="max-w-lg mx-auto lg:mx-0 pointer-events-auto bg-[#122618]/95 backdrop-blur-md border border-[#7ED21B] rounded-xl px-3 py-2 shadow-xl flex items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Flag className="w-4 h-4 text-[#7ED21B] shrink-0" />
+              <p className="text-xs font-bold text-[#ECFCCB] truncate">
+                Has llegado a tu destino
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setFinishStatus('completado');
+                  setIsFinishModalOpen(true);
+                }}
+                className="min-h-[32px] px-2.5 rounded-lg bg-[#7ED21B] hover:bg-[#8BE025] text-[#0E1820] text-xs font-extrabold whitespace-nowrap cursor-pointer"
+              >
+                Finalizar viaje
+              </button>
+              <button
+                type="button"
+                onClick={() => setArrivalBannerDismissed(true)}
+                aria-label="Cerrar aviso de llegada"
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Alerta compacta de desvío + recálculo automático en curso */}
         {(isOffRoute || isRecalculating) && (
